@@ -48,6 +48,8 @@ interface ScheduleCatalogEntryLike extends ScheduleRecordLike {
   status: "active" | "inactive";
   target?: ScheduleTargetLike;
   lastDelivery?: DeliveryReceiptLike;
+  /** 官方 runtime 仍持有该任务的执行槽（排队/运行中）；旧宿主没有此字段。 */
+  executionActive?: true;
 }
 
 /** 上游 v2 的定时规则（与 ScheduleTiming 同形，selector 名保持上游口径）。 */
@@ -185,6 +187,18 @@ interface PendingExecution {
   startedAt: number;
 }
 
+/** 手动「立即执行」在跑的会话（按 taskKey 加锁，turn/end 后释放并做 per-run 轮转）。 */
+interface ManualPending {
+  taskKey: string;
+  taskId: string;
+  at: number;
+  title?: string;
+  /** 手动执行的幂等键（manual:<requestId>），同时作为轮转幂等键。 */
+  messageId: string;
+  /** 该任务是否 per-run；fixed 任务只释放锁，不轮转。 */
+  rotate: boolean;
+}
+
 /** 同一次投递最多尝试轮转几次（失败后保持原会话，等下一次投递再试）。 */
 const MAX_ROTATE_ATTEMPTS = 2;
 
@@ -239,7 +253,11 @@ export class ScheduleBridge {
    * 手动执行走的是普通 `prompt`，没有 framing；只能按「这个会话里刚发起的那个请求」记录，
    * 下一个没有 framing 的 `turn/end` 就归给它。同一会话以最后一次手动执行为准。
    */
-  private readonly manualPending = new Map<string, { taskKey: string; at: number; title?: string }>();
+  private readonly manualPending = new Map<string, ManualPending>();
+  /** 同一任务同一时间只允许一次手动执行（taskKey → 执行会话）。 */
+  private readonly manualRunning = new Map<string, string>();
+  /** 手动执行 turn/end 后的异步轮转中；防止第二次点击与轮转竞态。 */
+  private readonly manualRotating = new Set<string>();
   /** 0.10.7 一次性迁移：把历史遗留的「空白任务会话」退出工作区列表。 */
   private stubSeatsReleased = false;
 
@@ -545,12 +563,12 @@ export class ScheduleBridge {
   }
 
   /** 上游 v2 把删除并入 edit；这里统一成「是否删掉」的布尔结果。 */
-  private async deleteTask(id: string, expectedUpdatedAt?: string): Promise<{ deleted: boolean; code?: string }> {
+  private async deleteTask(id: string, expectedUpdatedAt?: string, actorSessionId?: SessionId): Promise<{ deleted: boolean; code?: string }> {
     const result = await this.ctx.schedule.edit({
       id,
       action: "delete",
       ...(expectedUpdatedAt === undefined ? {} : { expectedUpdatedAt }),
-    });
+    }, actorSessionId);
     if ("deleted" in result) {
       return result.deleted === true ? { deleted: true } : { deleted: false, code: String((result as { code?: string }).code ?? "schedule_not_found") };
     }
@@ -663,18 +681,21 @@ export class ScheduleBridge {
     const entry = await this.findEntry(id);
     if (entry === undefined) throw new Error(`任务 ${id} 不存在`);
     if (entry.status !== "active") throw new Error("已结束的任务不可执行");
-    const requestId = `scheduled-send-${Date.now().toString(36)}-${entry.id.slice(-6)}`;
-    await this.ctx.sessionController.prompt({
-      requestId,
-      sessionId: entry.sessionId,
-      mode: "queue",
-      content: [{ type: "text", text: entry.prompt }],
-    }, new AbortController().signal);
-    // 0.10.9：手动「立即执行」也是一次运行，同样进历史（幂等键 = manual:<requestId>）。
-    // 必须在轮转之前写：轮转后 meta 换到新任务、会话也换了。
     const meta = this.meta.ensure(entry.id, { title: entry.title });
-    if (meta.taskKey === undefined || meta.taskKey === "") meta.taskKey = newTaskKey();
+    if (meta.taskKey === undefined || meta.taskKey === "") {
+      meta.taskKey = newTaskKey();
+      this.meta.set(entry.id, { taskKey: meta.taskKey });
+    }
     const manualKey = meta.taskKey;
+    // 同一任务只允许一次手动执行；第二次点击在第一次 turn/end 之前直接拒绝，
+    // 避免两个会话同时写同一份日报。轮转中同样拒绝，避免与第二次投递抢任务行。
+    if (this.manualRunning.has(manualKey) || this.manualRotating.has(manualKey)) {
+      throw new Error("该任务上一次手动执行尚未结束，请稍后再试");
+    }
+    if (this.manualPending.has(String(entry.sessionId))) {
+      throw new Error("该会话已有手动执行在运行，请稍后再试");
+    }
+    const requestId = `scheduled-send-${Date.now().toString(36)}-${entry.id.slice(-6)}`;
     const manualRecord: RunHistoryEntry = {
       at: Date.now(),
       sessionId: String(entry.sessionId),
@@ -682,29 +703,31 @@ export class ScheduleBridge {
       messageId: `manual:${requestId}`,
       reason: "manual-run",
     };
-    const appendedManual = this.appendRunSafe(`记录「${entry.title}」的手动执行历史`, manualKey, manualRecord);
-    if (appendedManual) {
+    const rotate = this.meta.get(entry.id)?.sessionMode === "per-run" && isRecurringRecord(entry);
+    // 先加锁再投递：投递失败也不会留下可重入窗口。
+    this.manualRunning.set(manualKey, String(entry.sessionId));
+    try {
+      await this.ctx.sessionController.prompt({
+        requestId,
+        sessionId: entry.sessionId,
+        mode: "queue",
+        content: [{ type: "text", text: entry.prompt }],
+      }, new AbortController().signal);
+      // 历史写失败只影响展示，不能影响执行锁/轮转：appendRunSafe 已留痕，继续登记 pending。
+      this.appendRunSafe(`记录「${entry.title}」的手动执行历史`, manualKey, manualRecord);
       // 手动执行没有官方 framing：登记下这次请求，等这个会话的下一个 turn/end 归因。
+      // per-run 轮转**延后**到 turn/end 之后，执行期间官方任务行保持不变。
       this.manualPending.set(String(entry.sessionId), {
         taskKey: manualKey,
+        taskId: entry.id,
         at: manualRecord.at,
         ...(meta.title === undefined ? {} : { title: meta.title }),
+        messageId: manualRecord.messageId,
+        rotate,
       });
-    }
-    // per-run：手动执行也是一次「用掉了这个会话」，同样轮转（否则下一次定时投递会追加到手动那次的会话里）。
-    // 手动执行没有官方投递回执，用 requestId 当幂等键。轮转失败不影响已投递的消息，只记录可见提示。
-    if (this.meta.get(entry.id)?.sessionMode !== "per-run" || !isRecurringRecord(entry)) return;
-    if (this.rotating.has(entry.id)) return;
-    this.rotating.add(entry.id);
-    try {
-      await this.rotateOne(entry, `manual:${requestId}`);
-      await this.refresh();
     } catch (error) {
-      const message = String((error as Error)?.message ?? error);
-      this.meta.set(entry.id, { rotateError: { at: Date.now(), message } });
-      this.ctx.logger?.warn?.(`[dsh-scheduled-send] 「${entry.title}」手动执行后新建会话失败：${message}`);
-    } finally {
-      this.rotating.delete(entry.id);
+      this.manualRunning.delete(manualKey);
+      throw error;
     }
   }
 
@@ -911,8 +934,14 @@ export class ScheduleBridge {
       // 一次性任务投递后即 inactive，没有「下一次」，不轮转。
       if (!isRecurringRecord(entry)) continue;
       if (this.meta.get(entry.id)?.sessionMode !== "per-run") continue;
+      const taskKey = this.meta.get(entry.id)?.taskKey;
+      if (taskKey !== undefined && (this.manualRunning.has(taskKey) || this.manualRotating.has(taskKey))) continue;
       const delivery = entry.lastDelivery;
       if (delivery === undefined) continue;
+      // 执行槽还持有这次投递（排队/运行中）时不能删旧任务：删旧会在运行中的会话里
+      // 注入 `[SCHEDULE CHANGE] change: deleted`，模型会把「per-run 轮转」误判为
+      // 「用户取消任务」而停止本轮。等执行结束（executionActive 消失）再轮转。
+      if (entry.executionActive === true) continue;
       const messageId = String(delivery.messageId ?? "");
       if (messageId === "") continue;
       if (this.meta.get(entry.id)?.rotatedFrom === messageId) continue;
@@ -982,12 +1011,12 @@ export class ScheduleBridge {
       rotatedFrom: messageId,
     }));
     try {
-      const deletion = await this.deleteTask(entry.id, entry.updatedAt);
+      const deletion = await this.deleteTask(entry.id, entry.updatedAt, oldSessionId);
       if (deletion.deleted !== true) throw new Error(deletion.code ?? "未知原因");
     } catch (error) {
       // 删旧失败 → 回滚新增的那条，任务回到「原会话 + 原配置」，不留重复任务。
       try {
-        await this.deleteTask(created.id);
+        await this.deleteTask(created.id, undefined, String(newSessionId));
       } catch { /* 回滚失败也要继续报告 */ }
       this.meta.remove(created.id);
       this.meta.set(entry.id, { pendingSwap: undefined });
@@ -1012,6 +1041,9 @@ export class ScheduleBridge {
       const meta = this.meta.get(entry.id);
       const pending = meta?.pendingSwap;
       if (meta === undefined || pending === undefined || this.rotating.has(entry.id)) continue;
+      if (entry.executionActive === true) continue;
+      const taskKey = meta.taskKey;
+      if (taskKey !== undefined && (this.manualRunning.has(taskKey) || this.manualRotating.has(taskKey))) continue;
       const next = entries.find(x => String(x.sessionId) === pending.newSessionId && x.title === entry.title);
       if (next === undefined) {
         this.meta.set(entry.id, { pendingSwap: undefined });
@@ -1019,7 +1051,7 @@ export class ScheduleBridge {
       }
       this.rotating.add(entry.id);
       try {
-        const deletion = await this.deleteTask(entry.id, entry.updatedAt);
+        const deletion = await this.deleteTask(entry.id, entry.updatedAt, String(entry.sessionId));
         if (deletion.deleted !== true) continue;
         this.meta.set(next.id, {
           ...this.carriedMeta(entry, {
@@ -1291,7 +1323,7 @@ export class ScheduleBridge {
 
   private async expire(entry: ScheduleCatalogEntryLike): Promise<void> {
     try {
-      await this.deleteTask(entry.id, entry.updatedAt);
+      await this.deleteTask(entry.id, entry.updatedAt, entry.sessionId);
       this.meta.remove(entry.id);
       this.ctx.logger?.info?.(`[dsh-scheduled-send] 到期结束：${entry.title}`);
       await this.refresh();
@@ -1427,12 +1459,25 @@ export class ScheduleBridge {
     // 10 分钟还没等到这一轮结束（模型卡住/被用户接管）：作废，避免把后来的轮次张冠李戴。
     if (Date.now() - manual.at > 10 * 60_000) {
       this.manualPending.delete(sessionId);
+      this.manualRunning.delete(manual.taskKey);
+      this.manualRotating.delete(manual.taskKey);
+      this.ctx.logger?.warn?.(`[dsh-scheduled-send] 「${manual.title ?? sessionId}」手动执行超时未收到 turn/end，已释放执行锁`);
       return;
     }
     const reason = data.reason as { kind?: unknown; error?: { message?: unknown; code?: unknown } } | undefined;
     const status = statusOf(reason?.kind);
-    if (status === undefined) return;
     this.manualPending.delete(sessionId);
+    if (status === undefined) {
+      this.ctx.logger?.warn?.(`[dsh-scheduled-send] 「${manual.title ?? sessionId}」手动执行 turn/end 缺少可识别 reason，已释放锁并照常轮转`);
+      if (manual.rotate) {
+        // 同步先占住 manualRotating，再进入异步刷新/轮转；堵住 turn/end 与 rotateAfterManual 之间的重入窗口。
+        this.manualRotating.add(manual.taskKey);
+        void this.rotateAfterManual(manual, sessionId);
+      } else {
+        this.manualRunning.delete(manual.taskKey);
+      }
+      return;
+    }
     const endedAt = Date.now();
     const startedAt = this.turnStartedAt.get(sessionId) ?? manual.at;
     const summary = truncateText(this.lastAssistantText.get(sessionId) ?? "", EXECUTION_SUMMARY_MAX);
@@ -1453,6 +1498,54 @@ export class ScheduleBridge {
     this.lastAssistantText.delete(sessionId);
     this.turnStartedAt.delete(sessionId);
     this.currentTurn.delete(sessionId);
+    // 手动执行已经结束，才允许 per-run 轮转；执行期间任务行/任务 ID 保持稳定。
+    // 同步先占住 manualRotating，再异步刷新/轮转：第二次点击在轮转完成前一律被拒绝。
+    if (manual.rotate) {
+      this.manualRotating.add(manual.taskKey);
+      void this.rotateAfterManual(manual, sessionId);
+    } else {
+      this.manualRunning.delete(manual.taskKey);
+    }
+  }
+
+  /**
+   * 手动执行结束后的 per-run 轮转。
+   *
+   * 与自动投递不同：手动执行没有官方 `lastDelivery`，不能在投递时轮转；
+   * 必须等 `turn/end` 后再「建新会话 → 建新任务 → 删旧任务」。删除旧任务时仍以
+   * 执行会话为 actor，避免 deleted 通知回灌；`manualRotating` 锁住同一 taskKey，
+   * 防止第二次点击在轮转完成前抢到旧任务行。
+   */
+  private async rotateAfterManual(manual: ManualPending, sessionId: string): Promise<void> {
+    const release = (): void => {
+      this.manualRunning.delete(manual.taskKey);
+      this.manualRotating.delete(manual.taskKey);
+    };
+    if (!manual.rotate) { release(); return; }
+    // 手动执行可能跑了几分钟，轮转前先刷新官方目录，避免用旧 prompt/timing 建下一条任务。
+    try { await this.refresh(); } catch (error) {
+      this.ctx.logger?.warn?.(`[dsh-scheduled-send] 手动执行后刷新任务目录失败，继续用缓存轮转：${String((error as Error)?.message ?? error)}`);
+    }
+    const entry = this.catalogCache.find(x => x.id === manual.taskId);
+    if (entry === undefined) {
+      this.ctx.logger?.warn?.(`[dsh-scheduled-send] 「${manual.title ?? manual.taskId}」手动执行已结束，但任务行已不存在，跳过轮转`);
+      release();
+      return;
+    }
+    if (this.meta.get(entry.id)?.sessionMode !== "per-run" || !isRecurringRecord(entry)) { release(); return; }
+    if (this.rotating.has(entry.id)) { release(); return; }
+    this.rotating.add(entry.id);
+    try {
+      await this.rotateOne(entry, manual.messageId);
+      await this.refresh();
+    } catch (error) {
+      const message = String((error as Error)?.message ?? error);
+      this.meta.set(entry.id, { rotateError: { at: Date.now(), message } });
+      this.ctx.logger?.warn?.(`[dsh-scheduled-send] 「${entry.title}」手动执行后轮转失败：${message}`);
+    } finally {
+      this.rotating.delete(entry.id);
+      release();
+    }
   }
 
   /** 供 index.ts 接日志/诊断；不参与通知送达。 */

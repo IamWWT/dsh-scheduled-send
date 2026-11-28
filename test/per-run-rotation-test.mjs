@@ -59,8 +59,8 @@ function createSchedule() {
       entries.push({ ...record, target, status: "active" });
       return { ...record, target, status: "active" };
     },
-    async edit(request) {
-      calls.push({ op: "edit", request });
+    async edit(request, actorSessionId) {
+      calls.push({ op: "edit", request, actorSessionId });
       if (request.action === "delete") {
         if (state.failDeleteOnce === request.id) {
           state.failDeleteOnce = null;
@@ -228,8 +228,19 @@ const taskCountBefore = host.schedule.entries.length;
 const oldId = collectionDefault.id;
 host.schedule.deliver(oldId, "msg-A");
 
+// 官方 runtime 仍持有执行槽时，per-run 不得删旧任务/轮转；否则运行中的会话会收到
+// `[SCHEDULE CHANGE] change: deleted`，模型会误判为用户取消任务。
+const deliveredEntry = host.schedule.entries.find(e => e.id === oldId);
+assert.ok(deliveredEntry !== undefined);
+deliveredEntry.executionActive = true;
 let list = await bridge.list();
-assert.equal(host.createdSessions.length, beforeRotate + 1, "投递后应新建 1 个会话");
+assert.equal(host.createdSessions.length, beforeRotate, "执行中不得新建轮转会话");
+assert.equal(host.schedule.entries.some(e => e.id === oldId), true, "执行中不得删除旧任务行");
+
+// 执行结束（官方 executionActive 消失）后才允许轮转。
+delete deliveredEntry.executionActive;
+list = await bridge.list();
+assert.equal(host.createdSessions.length, beforeRotate + 1, "投递并执行结束后应新建 1 个会话");
 const secondSession = host.createdSessions.at(-1).sessionId;
 assert.notEqual(secondSession, firstSession, "新会话必须不同于已投递的会话");
 const secondRename = host.renamed.find(r => r.sessionId === secondSession);
@@ -237,6 +248,9 @@ assert.match(secondRename.title, /^日报-每日日记收集 · /u, "轮转会�
 assert.equal(host.attached.has(secondSession), false, "轮转出来的新会话也立即退席");
 
 assert.equal(host.schedule.entries.some(e => e.id === oldId), false, "旧任务行应被删除（不重复投递）");
+const deleteCall = host.schedule.calls.find(c => c.op === "edit" && c.request?.action === "delete" && c.request?.id === oldId);
+assert.ok(deleteCall !== undefined, "应发出删旧任务调用");
+assert.equal(deleteCall.actorSessionId, firstSession, "删旧任务必须以执行会话为 actor，避免 deleted 通知注入该会话");
 assert.equal(host.schedule.entries.length, taskCountBefore, "官方任务总数不变（删一条建一条，不留重复）");
 
 const rotated = list.find(t => t.sessionId === secondSession && t.title === "日报-每日日记收集");
@@ -275,6 +289,67 @@ assert.ok(next !== undefined, "任务已指向第三个（未使用过的）会�
 assert.equal(next.lastRunSessionId, secondSession, "上一次执行会话跟着前移");
 assert.equal(host.schedule.entries.some(e => e.target?.sessionId === secondSession && e.title === "日报-每日日记收集"), false,
   "第二次执行的任务行已删除");
+
+// ── 5b. 手动二次触发：同一天对质量不满意，再点「立即执行」仍能完成 ──────
+// 用户实际场景：第一次自动收集完成后，觉得内容不够，手动再触发一次。
+// 0.10.15 起手动轮转延后到 turn/end，执行期间任务 ID 稳定；同一任务同一时间只允许一次手动执行。
+const manualFirstSession = next.sessionId;
+const promptsBeforeManual = host.prompts.length;
+await bridge.runNow(next.id);
+assert.equal(host.prompts.length, promptsBeforeManual + 1, "第一次手动执行应投递到当前任务会话");
+
+// 执行期间：任务行必须还是原 id / 原会话，不能提前轮转
+const duringManual = await bridge.list();
+const runningTask = duringManual.find(t => t.title === "日报-每日日记收集");
+assert.ok(runningTask !== undefined, "手动执行期间任务仍存在");
+assert.equal(runningTask.id, next.id, "手动执行期间不得提前换任务行");
+assert.equal(runningTask.sessionId, manualFirstSession, "手动执行期间不得提前换会话");
+
+// 第一次还没结束时，第二次点击必须被明确拒绝（不并发写同一份日报）
+await assert.rejects(
+  () => bridge.runNow(next.id),
+  /尚未结束|正在运行|请稍后再试/u,
+  "同一任务手动执行未结束时，第二次触发应被拒绝",
+);
+
+// 模拟第一次手动执行完成（无 schedule framing，走 finishManualRun 归因）
+host.fire(manualFirstSession, {
+  type: "assistant/message",
+  data: { turn: 2, step: 1, message: { role: "assistant", content: [{ type: "text", text: "第一次手动收集完成" }] } },
+});
+host.fire(manualFirstSession, { type: "turn/end", data: { turn: 2, reason: { kind: "completed" } } });
+
+// turn/end 之后才轮转；等异步轮转落地，再做同一天第二次手动触发
+await new Promise(r => setTimeout(r, 50));
+const afterManual1 = await bridge.list();
+const taskAfterManual1 = afterManual1.find(t => t.title === "日报-每日日记收集");
+assert.ok(taskAfterManual1 !== undefined, "第一次手动执行后任务仍存在");
+assert.notEqual(taskAfterManual1.sessionId, manualFirstSession, "第一次手动执行结束后才轮转到新会话");
+const manualDelete1 = host.schedule.calls.filter(c => c.op === "edit" && c.request?.action === "delete").at(-1);
+assert.equal(manualDelete1.actorSessionId, manualFirstSession, "第一次手动轮转删旧任务时 actor=执行会话");
+
+// 同一天第二次手动触发：必须还能投递，执行期间仍稳定
+const manualSecondSession = taskAfterManual1.sessionId;
+await bridge.runNow(taskAfterManual1.id);
+assert.equal(host.prompts.length, promptsBeforeManual + 2, "第二次手动执行仍可投递");
+const duringManual2 = await bridge.list();
+const runningTask2 = duringManual2.find(t => t.title === "日报-每日日记收集");
+assert.ok(runningTask2 !== undefined, "第二次手动执行期间任务仍存在");
+assert.equal(runningTask2.id, taskAfterManual1.id, "第二次手动执行期间不得提前换任务行");
+assert.equal(runningTask2.sessionId, manualSecondSession, "第二次手动执行期间不得提前换会话");
+
+host.fire(manualSecondSession, {
+  type: "assistant/message",
+  data: { turn: 3, step: 1, message: { role: "assistant", content: [{ type: "text", text: "第二次手动收集完成" }] } },
+});
+host.fire(manualSecondSession, { type: "turn/end", data: { turn: 3, reason: { kind: "completed" } } });
+await new Promise(r => setTimeout(r, 50));
+const afterManual2 = await bridge.list();
+const taskAfterManual2 = afterManual2.find(t => t.title === "日报-每日日记收集");
+assert.ok(taskAfterManual2 !== undefined, "第二次手动执行后任务仍存在");
+assert.notEqual(taskAfterManual2.sessionId, manualSecondSession, "第二次手动执行结束后应再次轮转到新会话");
+const manualDelete2 = host.schedule.calls.filter(c => c.op === "edit" && c.request?.action === "delete").at(-1);
+assert.equal(manualDelete2.actorSessionId, manualSecondSession, "第二次手动轮转删旧任务时 actor=执行会话");
 
 // ── 6. fixed 任务不受影响 ─────────────────────────────────────────────
 const fixedEntry = host.schedule.entries.find(e => e.id === customTask.id);
