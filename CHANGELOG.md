@@ -1,3 +1,58 @@
+## 0.10.14 — 2026-11-27
+
+- 预置发布可同时同步提示词和模型基线。指定本机目录时在宿主工作区注册并重新创建目标会话，通过官方 Schedule 原地切换目标，保留任务 ID、排期与历史。
+- 日报、周报、月报、年度总结在实际知识库 data 根执行，提示词先核对当前目录及权限。DSH 收尾按结论、产出、证据或缺口呈现。
+- 六项生产预置统一选择 goai 的 DeepSeek Flash，公开研究保留办公模式、报告模板与 PDF/Word 双格式。
+
+## 0.10.13 — 2026-11-27
+
+- 集成方可以显式发布预置提示词并同步恢复默认基线。普通界面编辑依旧保留出厂基线。
+
+## 0.10.12 — 2026-11-27
+
+- 主区「定时任务」页面在宿主裁切布局下可滚动至列表末尾，设置内嵌入口保持宿主滚动。
+
+## 0.10.11 — 2026-11-06 恢复默认不再重复建任务
+
+0.10.10 修复契约后，生产 3082 在 08:52 首次成功执行「恢复默认」，但一次建出 8 个任务：
+每种预置任务（日报/周报/月报/年报）各两份（per-run + fixed）。
+
+- **根因**：历史上 rebind（轮转/恢复默认重建）会在 `task-protection.json` 的 `defaults` 里留下
+  「旧 id + 新 id」同标题成对基线；`restoreDefaults()` 逐条处理，旧 id 基线在官方目录里不存在 →
+  各自 `createOfficial()` 一次 → 每个标题重复建任务。
+- **修复**：`ProtectionStore.capture()` 按标题去重（存活任务的那条优先），只合并条目、不覆盖基线快照
+  （基线是出厂配置，恢复默认要靠它修正用户编辑）；`restoreDefaults()` 加同标题跳过兜底。
+- **回归**：`archive-preservation-test` 新增「同标题成对基线只重建一个任务」「重复恢复默认仍只保留一个」。
+- **生产数据**：已删除 08:52 恢复默认产生的 4 个 fixed 重复任务；0.10.11 启动后首次 refresh
+  会自动合并 `defaults` 里的成对条目（保留存活任务那条）。
+
+## 0.10.10 — 2026-11-06 适配上游 Schedule v2 契约（生产故障修复）
+
+生产故障：2026-11-01 02:52 本体重启后，上游 `@deepseek-ai/dsh-schedule` 升到 0.2.2-alpha.2
+（`341ea6eea4 feat(schedule): integrate standalone tasks with the existing WebUI`），
+公开服务契约整体改版；本插件仍按旧契约调用，导致新建任务、per-run 轮转、恢复默认、
+编辑/删除全部失效。日志原始报错：
+
+```
+[dsh-scheduled-send] 「日报-每日日记收集」新建会话失败，任务保持原会话：新建官方任务失败（原任务未改动）：
+timing must contain exactly kind and its matching selector.
+```
+
+- **create**：旧 `create(sessionId, {title,prompt,at?/daily?/…})`
+  → 新 `create({title,prompt,timing:{kind,…},target?}, actorSessionId?)`。
+  旧写法把 sessionId 当 request 传入，`request.timing` 为 undefined，校验器直接抛上面那条错。
+- **update → edit**：旧 `update({sessionId,id,expected,title?,prompt?,change?})`
+  → 新 `edit({id,action:'update',patch:{title?,prompt?,timing?,active?,target?},expectedUpdatedAt?})`。
+- **delete → edit**：上游已无 `delete()`，改为 `edit({id,action:'delete',expectedUpdatedAt?})`；
+  结果用 `deleted` / `code` 判断。所有删除调用（含 pause、到期、轮转回滚、半截交换收尾）统一走 `deleteTask()`。
+- **catalog 条目**：上游 v2 不再有顶层 `sessionId`，目标在 `target.sessionId`；`status` 取值
+  `active|paused|ended`。新增 `normalizeEntry()`：目标会话取 `target.sessionId`（`new` 目标除外），
+  非 `active` 一律归一为 `inactive`，插件内部模型不变。同时兼容旧宿主（顶层 `sessionId`）。
+- **history**：上游 v2 只要 `{id, limit, before?}`，不再传 `sessionId`。
+- **乐观校验**：`expected` 记录改为 `expectedUpdatedAt`（取条目上的 `updatedAt`；旧宿主没有则不带）。
+- 兼容取舍：`normalizeEntry` 对两种条目都成立；不引入新的 `as unknown`、不做静默降级。
+- 测试：8 组测试的 mock 同步到 v2 契约（create/edit/catalog 的 target 形状），全绿。
+
 ## 0.10.9 — 2026-10-28 跨轮转的投递/执行历史聚合视图
 
 0.10.8 的已知取舍：per-run 轮转 = 删旧任务建新任务，官方 `history()` 对新任务是空的，

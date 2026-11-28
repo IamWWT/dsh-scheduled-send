@@ -246,6 +246,7 @@ async function fetchHealth(): Promise<ApiHealthResponse> {
 }
 
 const CSS = `
+.dss-main-scroll{height:100%;min-height:0;min-width:0;overflow-y:auto;overscroll-behavior-y:contain}
 .dss-page{display:flex;flex-direction:column;gap:16px;color:var(--dsw-alias-label-primary);font-size:13px;padding:24px;max-width:1120px;margin:0 auto;width:100%;box-sizing:border-box;line-height:1.6}
 .dss-page.dss-embedded{padding:4px 2px}
 .dss-top{display:flex;align-items:flex-start;gap:12px;flex-wrap:wrap}

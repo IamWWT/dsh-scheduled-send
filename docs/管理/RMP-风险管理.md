@@ -299,6 +299,52 @@ properties of undefined (reading 'manager')"。
 `routes-test.mjs` 固化「拒绝时业务 handler 未被调用」回归；e2e 脚本改 token→cookie 真实凭据链路。
 **规则**：插件自注册 exact 路由 = 自己负责鉴权，这一条对 monorepo 全部插件适用。
 
+---
+
+## 2026-11-06（v0.10.10）上游 Schedule v2 契约断裂（生产故障）
+
+### 事故 0805：上游 schedule 升 0.2.2-alpha.2 后插件全部写操作失效
+
+**症状**（生产 3082，2026-11-01 18:00 起）：
+- per-run 轮转（日报等内置采集任务）报 `timing must contain exactly kind and its matching selector`；
+- 「恢复默认配置」按钮报同一错误，内置日报任务无法重建（catalog 里日报先被清理、后又重建失败）；
+- 新建任务、编辑、删除同步失效。
+
+**根因**：上游 `341ea6eea4`（2026-10-29 合入）把 `packages/schedule` 公开服务整体改版，
+11-01 02:52 重启（前 10 秒 profile 的 `dsh-schedule/lib` 被重建）后新契约生效：
+- `create(sessionId, request)` → `create(request: {title,prompt,timing:{kind,…},target?}, actorSessionId?)`。
+  插件旧调用把 sessionId 当 request，`request.timing === undefined` → 校验器抛错（`update.ts:16`）；
+- `update(...)` → `edit({id, action:'update', patch})`；`delete(...)` 已移除（并入 edit）；
+- catalog 条目不再有顶层 `sessionId`（在 `target.sessionId`），`status` 取值 `active|paused|ended`。
+
+本插件 0.10.9 的本地声明（`ScheduleServiceLike`）仍是旧契约——正是 0801 规则
+「契约变化先核对官方源码」在「上游大版本内部改版」情形下的实际踩点：只按小版本号没核对方法面。
+
+**修复**（0.10.10）：宿主面声明与调用全量迁移到 v2；
+`normalizeEntry()` 把 v2 条目归一成插件内部形状（`target.sessionId`、`active/inactive`），
+并兼容旧宿主（顶层 `sessionId`）。详见 `CHANGELOG.md` 0.10.10。
+
+**防再犯**：① 上游升级后先 `git log --oneline -5 -- packages/schedule/schedule/src/` 看是否动公开方法面，
+再对 `bridge.ts` 的 `ScheduleServiceLike` 逐方法核对（create/edit/catalog/history 的参数与返回形状）；
+② `pnpm check` 前先确认无「上级目录 node_modules 污染」截胡类型解析（见下条环境事故）。
+
+### 环境事故 0806：home 根目录 node_modules 污染插件类型解析
+
+**症状**：`pnpm check` 的 client typecheck 报 `TS7016: Could not find a declaration file for module 'react'`
+（指向 `/home/wwt/node_modules/react`，无 .d.ts），且 `typescript` 解析到 home 根版本。
+
+**根因**：11-03 在 `~`（用户 home 根）执行过 `npm install`（装 mermaid-cli/playwright/puppeteer-core/typescript），
+生成 `~/package.json` + `~/node_modules`（pnpm 布局）。Node/TS 模块解析逐级向上，
+插件目录无本地 node_modules 时命中 home 根，优先级高于 harness 的 `@types/react`。
+插件构建的 `--typeRoots` 只解决 `types` 数组，不参与模块解析——对上层目录污染零免疫。
+
+**处置**：`~/node_modules`、`~/package.json`、`~/package-lock.json` 整体迁移到
+`ops/local/tools/home-npm/`（23 个硬编码 `require('/home/wwt/node_modules/playwright')` 的历史脚本同步改路径）；
+`tsconfig.client.json` 显式 `paths` 指向 harness 的 `@types/react`（CMP §2.1 允许的平台侧依赖声明）。
+
+**防再犯**：禁止在 home 根/工作区根/上级目录安装 npm 包；工具依赖统一放
+`ops/local/tools/`（已写入 `docs/linux.md`）；插件 client tsconfig 一律显式声明平台类型来源。
+
 ### 测试坑 0804：jsdom 定时器捕获晚于首个 effect
 
 **症状**：`ui-hooks-regression-test` 中 `window.setInterval` 覆写没拦住组件轮询，poll 不可驱动。
@@ -321,6 +367,7 @@ properties of undefined (reading 'manager')"。
 - **2026-09-11（v0.6.1）**：「打开会话」二次根因——client 插件 `inject` 漏 `'sessions'`；补三层防再犯。
 - **2026-10-26（v0.8.0–v0.8.1）**：复活重构批——上游类型包不可 import（TS2307）、注册期静态快照致
   工作区列表为空、exact 路由鉴权缺口补闭、jsdom 定时器捕获时序。详见上文同批事故条目。
+- **2026-11-06（v0.10.10）**：上游 Schedule v2 契约断裂（事故 0805）+ home 根 node_modules 污染（事故 0806）。详见上文。
 
 > 后续 v0.7.0–v0.7.2「设置面板空白」三层根因链（组件直接函数调用 → 条件 hook → JobList hooks 顺序漂移）
 > 的过程流水记在 `CHANGELOG.md` 与 `../需求/BRD-业务需求说明书.md` §2.6 / §5，本文件不再复述。

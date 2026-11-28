@@ -26,23 +26,25 @@ function makeSchedule() {
   return {
     entries,
     async catalog() { return entries.map(e => ({ ...e })); },
-    async create(sessionId, request) {
+    async create(request) {
       seq += 1;
+      const timing = request.timing;
       const record = {
         id: `s-${seq}`,
-        kind: request.at === undefined ? "every" : "at",
+        kind: timing.kind,
         title: request.title,
         prompt: request.prompt,
-        scheduledAt: request.at ?? new Date(Date.now() + 3600_000).toISOString(),
-        ...(request.every_seconds === undefined ? {} : { everySeconds: request.every_seconds }),
+        scheduledAt: timing.kind === "at" ? timing.at : new Date(Date.now() + 3600_000).toISOString(),
+        ...(timing.kind === "every" ? { everySeconds: timing.every_seconds } : {}),
       };
-      entries.push({ ...record, sessionId, status: "active" });
-      return record;
+      const target = request.target ?? { kind: "new_once", sessionId: `sess-${seq}` };
+      entries.push({ ...record, target, status: "active" });
+      return { ...record, target, status: "active" };
     },
-    async update() { return { id: "s-1", updated: false, code: "schedule_conflict" }; },
-    async delete(request) {
+    async edit(request) {
+      if (request.action === "update") return { id: request.id, code: "schedule_conflict" };
       const i = entries.findIndex(e => e.id === request.id);
-      if (i === -1) return { id: request.id, deleted: false };
+      if (i === -1) return { id: request.id, deleted: false, code: "schedule_not_found" };
       entries.splice(i, 1);
       return { id: request.id, deleted: true };
     },

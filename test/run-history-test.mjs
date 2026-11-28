@@ -40,33 +40,35 @@ function createSchedule() {
     entries,
     calls,
     async catalog() { return entries.map(e => ({ ...e })); },
-    async create(sessionId, request) {
-      calls.push({ op: "create", sessionId, request });
+    async create(request) {
+      calls.push({ op: "create", request });
       seq += 1;
+      const timing = request.timing;
       const record = {
         id: `schedule-${seq}`,
-        kind: request.every_seconds !== undefined ? "every" : request.at !== undefined ? "at" : "daily",
+        kind: timing.kind,
         title: request.title,
         prompt: request.prompt,
-        scheduledAt: request.at ?? iso(3600_000),
-        ...(request.every_seconds === undefined ? {} : { everySeconds: request.every_seconds }),
-        ...(request.daily === undefined ? {} : { time: request.daily.time, timeZone: request.daily.time_zone }),
+        scheduledAt: timing.kind === "at" ? timing.at : iso(3600_000),
+        ...(timing.kind === "every" ? { everySeconds: timing.every_seconds } : {}),
+        ...(timing.kind === "after" ? { afterSeconds: timing.after_seconds } : {}),
+        ...(timing.kind === "daily" ? { time: timing.daily.time, timeZone: timing.daily.time_zone } : {}),
       };
-      entries.push({ ...record, sessionId, status: "active" });
-      return record;
+      const target = request.target ?? { kind: "new_once", sessionId: `sess-${seq}` };
+      entries.push({ ...record, target, status: "active" });
+      return { ...record, target, status: "active" };
     },
-    async update(request) {
-      calls.push({ op: "update", request });
+    async edit(request) {
+      calls.push({ op: "edit", request });
+      if (request.action === "delete") {
+        const i = entries.findIndex(e => e.id === request.id);
+        if (i === -1) return { id: request.id, deleted: false, code: "schedule_not_found" };
+        entries.splice(i, 1);
+        return { id: request.id, deleted: true };
+      }
       const entry = entries.find(e => e.id === request.id);
-      if (entry === undefined) return { id: request.id, updated: false, code: "schedule_not_found" };
-      return { id: entry.id, updated: true, record: { ...entry } };
-    },
-    async delete(request) {
-      calls.push({ op: "delete", request });
-      const i = entries.findIndex(e => e.id === request.id);
-      if (i === -1) return { id: request.id, deleted: false, code: "schedule_not_found" };
-      entries.splice(i, 1);
-      return { id: request.id, deleted: true };
+      if (entry === undefined) return { id: request.id, code: "schedule_not_found" };
+      return { ...entry };
     },
     async deleteInactive() { calls.push({ op: "deleteInactive" }); return { deleted: 0 }; },
     async history() { return { records: [], earlierRecordsUnavailable: false }; },

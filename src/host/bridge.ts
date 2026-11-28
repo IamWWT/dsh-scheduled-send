@@ -29,53 +29,85 @@ interface ScheduleRecordLike {
   title: string;
   prompt: string;
   scheduledAt: string;
+  /** 上游 v2 的乐观校验戳；旧版条目没有。 */
+  updatedAt?: string;
   [key: string]: unknown;
 }
 
+/** 上游 v2 的投递目标；旧版条目没有 target，改用顶层 sessionId。 */
+interface ScheduleTargetLike {
+  kind: "session" | "new_once" | "new";
+  sessionId?: SessionId;
+  create?: { cwd?: string; agentPreset?: string };
+}
+
 interface ScheduleCatalogEntryLike extends ScheduleRecordLike {
+  /** 归一后的任务目标会话（v2 取 target.sessionId，旧版取顶层 sessionId）。 */
   sessionId: SessionId;
+  /** 归一后的状态：只区分「在跑」与「已停」（上游 paused/ended 都归到 inactive）。 */
   status: "active" | "inactive";
+  target?: ScheduleTargetLike;
   lastDelivery?: DeliveryReceiptLike;
 }
 
+/** 上游 v2 的定时规则（与 ScheduleTiming 同形，selector 名保持上游口径）。 */
+type ScheduleTimingLike =
+  | { kind: "after"; after_seconds: number }
+  | { kind: "at"; at: string }
+  | { kind: "every"; every_seconds: number }
+  | { kind: "daily"; daily: { time: string; time_zone: string } }
+  | { kind: "weekly"; weekly: { time: string; time_zone: string; weekdays: number[] } }
+  | { kind: "cron"; cron: { expression: string; time_zone: string } }
+  | { kind: "rrule"; rrule: string };
+
+/** 上游 v2 创建请求：timing 必填，target 决定投递到哪个会话。 */
 interface ScheduleCreateRequestLike {
   title: string;
   prompt: string;
-  at?: string;
-  after_seconds?: number;
-  every_seconds?: number;
-  daily?: { time: string; time_zone: string };
-  weekly?: { time: string; time_zone: string; weekdays: number[] };
-  cron?: { expression: string; time_zone: string };
+  timing: ScheduleTimingLike;
+  target?: ScheduleTargetLike;
 }
 
-interface ScheduleUpdateRequestLike {
-  sessionId: SessionId;
-  id: string;
-  expected: ScheduleRecordLike;
-  title?: string;
-  prompt?: string;
-  change?: { kind: "at"; at: string } | { kind: "every"; every_seconds: number }
-    | { kind: "daily"; daily: { time: string; time_zone: string } }
-    | { kind: "weekly"; weekly: { time: string; time_zone: string; weekdays: number[] } }
-    | { kind: "cron"; cron: { expression: string; time_zone: string } };
-}
+/** 上游 v2 编辑请求：update 与 delete 合并为 edit。 */
+type ScheduleEditRequestLike =
+  | {
+    id: string;
+    action: "update";
+    patch: { title?: string; prompt?: string; timing?: ScheduleTimingLike; active?: boolean; target?: ScheduleTargetLike };
+    expectedUpdatedAt?: string | null;
+  }
+  | { id: string; action: "delete"; expectedUpdatedAt?: string | null };
 
-type ScheduleUpdateResultLike =
-  | { id: string; updated: boolean; record: ScheduleRecordLike }
-  | { id: string; updated: false; code: string; message?: string };
+/** 上游 v2 编辑结果：更新返回条目，删除返回 deleted，冲突/未找到返回 code。 */
+type ScheduleEditResultLike =
+  | ScheduleCatalogEntryLike
+  | { id: string; deleted: true }
+  | { id: string; deleted: false; code: string }
+  | { id: string; code: "schedule_not_found" | "schedule_conflict" };
 
-type ScheduleDeleteResultLike = { id: string; deleted: boolean; code?: string };
 type ScheduleDeleteInactiveResultLike = { deleted: number };
+/** 上游 v2 history 只读 id/limit/before；sessionId 仅旧宿主需要，保留可选。 */
 type ScheduleDeliveryHistoryRequestLike = {
-  sessionId: SessionId;
   id: string;
   limit: number;
   before?: string;
+  sessionId?: SessionId;
 };
 type ScheduleDeliveryHistoryResultLike =
   | { records: DeliveryReceiptLike[]; nextBefore?: string; earlierRecordsUnavailable?: boolean }
   | { code: string; message?: string };
+
+/** 把上游目录条目归一成插件内部形状（目标会话、active/inactive）。 */
+function normalizeEntry(raw: ScheduleCatalogEntryLike): ScheduleCatalogEntryLike {
+  const target = raw.target;
+  const fromTarget = target !== undefined && target.kind !== "new" ? target.sessionId : undefined;
+  const sessionId = typeof raw.sessionId === "string" && raw.sessionId !== ""
+    ? raw.sessionId
+    : (fromTarget ?? ("" as SessionId));
+  return { ...raw, sessionId, status: String(raw.status) === "active" ? "active" : "inactive" };
+}
+import { realpath, stat } from "node:fs/promises";
+import { isAbsolute } from "node:path";
 import { MetaStore, newTaskKey, type TaskMeta } from "./meta.ts";
 import { ProtectionStore, recurring } from "./protection.ts";
 import {
@@ -105,9 +137,8 @@ import type {
 /** 官方服务的最小结构面（避免把插件绑死在上游具体类上）。 */
 interface ScheduleServiceLike {
   catalog(): Promise<ScheduleCatalogEntryLike[]>;
-  create(sessionId: SessionId, request: ScheduleCreateRequestLike, signal?: AbortSignal): Promise<ScheduleRecordLike>;
-  update(request: ScheduleUpdateRequestLike, signal?: AbortSignal): Promise<ScheduleUpdateResultLike>;
-  delete(request: { sessionId: SessionId; id: string }, signal?: AbortSignal): Promise<ScheduleDeleteResultLike>;
+  create(request: ScheduleCreateRequestLike, actorSessionId?: SessionId, signal?: AbortSignal): Promise<ScheduleCatalogEntryLike>;
+  edit(request: ScheduleEditRequestLike, actorSessionId?: SessionId, signal?: AbortSignal): Promise<ScheduleEditResultLike>;
   deleteInactive(): Promise<ScheduleDeleteInactiveResultLike>;
   history(request: ScheduleDeliveryHistoryRequestLike): Promise<ScheduleDeliveryHistoryResultLike>;
 }
@@ -138,6 +169,7 @@ interface BridgeCtx {
   workspaceRegistry?: {
     list(): Array<{id: string; path: string; sessionIds: readonly string[]}>;
     get?: (id: WorkspaceId) => WorkspaceEntityLike | undefined;
+    create?: (path: string) => Promise<{ id: string }>;
     readonly archivedSessionIds: readonly string[];
   };
   schedule: ScheduleServiceLike;
@@ -261,7 +293,7 @@ export class ScheduleBridge {
     // （新建任务、轮转新任务）不在快照里，但也不是「官方已删」——按写入时刻保留。
     // 0.10.9 实测：取在读取之后会把 `create()` 刚写的 builtin/sessionMode 判成过期行删掉。
     const snapshotAt = Date.now();
-    let entries = await this.ctx.schedule.catalog();
+    let entries = (await this.ctx.schedule.catalog()).map(normalizeEntry);
     // A persisted pause is an intent to disarm. Finish it after an interrupted
     // process before exposing the paused row; never run a second scheduler.
     for(const baseline of this.protection.data.defaults){
@@ -276,10 +308,10 @@ export class ScheduleBridge {
         continue;
       }
       const armed=entries.find(x=>x.id===baseline.taskId);
-      if(armed)await this.ctx.schedule.delete({sessionId:armed.sessionId,id:armed.id});
+      if(armed)await this.deleteTask(armed.id, armed.updatedAt);
       this.protection.forget(baseline.taskId);
     }
-    entries=await this.ctx.schedule.catalog();
+    entries=(await this.ctx.schedule.catalog()).map(normalizeEntry);
     const idsBefore = new Set(entries.map(x=>x.id));
     const archived = new Set(this.ctx.workspaceRegistry?.archivedSessionIds ?? []);
     this.protectionWarnings=[];
@@ -299,14 +331,14 @@ export class ScheduleBridge {
         this.protectionWarnings.push(warning);this.ctx.logger?.warn?.(warning);
       }
     }
-    entries=await this.ctx.schedule.catalog();
+    entries=(await this.ctx.schedule.catalog()).map(normalizeEntry);
     // 0.10.9：投递一落地就把「哪次投递进了哪个会话」记进运行历史。
     // 必须在轮转**之前**做——轮转后任务指向新会话、旧官方行已删，投递回执与接收会话就丢了。
     this.recordDeliveries(entries);
     // 0.10.8 per-run：先收尾崩溃留下的半截交换，再对「已投递但还没轮转」的任务轮转。
     // 顺序不能反：半截交换未收尾时同一任务会再轮转一次，造成重复任务、同一提示词投两次。
-    if (await this.completePendingSwaps(entries)) entries = await this.ctx.schedule.catalog();
-    if (await this.rotatePerRun(entries)) entries = await this.ctx.schedule.catalog();
+    if (await this.completePendingSwaps(entries)) entries = (await this.ctx.schedule.catalog()).map(normalizeEntry);
+    if (await this.rotatePerRun(entries)) entries = (await this.ctx.schedule.catalog()).map(normalizeEntry);
     this.catalogCache = entries;
     const ids = new Set(entries.map(entry => entry.id));
     this.meta.reconcile(ids, this.keptMetaIds(), snapshotAt);
@@ -383,8 +415,13 @@ export class ScheduleBridge {
     if (input.model !== undefined) await this.applyModel(target.sessionId, input.model);
     // A recovery may have committed its official row just before a crash.
     // The persisted dedicated target makes retry adoption unambiguous.
-    const committed=moveFrom?(await this.ctx.schedule.catalog()).find(x=>x.sessionId===target.sessionId && x.title===title && x.prompt===prompt):undefined;
-    const record = committed??await this.ctx.schedule.create(target.sessionId, toCreateRequest(input.frequency, title, prompt));
+    const committed=moveFrom?((await this.ctx.schedule.catalog()).map(normalizeEntry)).find(x=>x.sessionId===target.sessionId && x.title===title && x.prompt===prompt):undefined;
+    const record = committed??normalizeEntry(await this.ctx.schedule.create({
+      title,
+      prompt,
+      timing: toTiming(input.frequency),
+      target: { kind: "session", sessionId: target.sessionId },
+    }));
     this.meta.set(record.id, {
       notify: input.notify !== false,
       createdAt: Date.now(),
@@ -415,22 +452,51 @@ export class ScheduleBridge {
     const prompt = input.prompt?.trim();
     if (title !== undefined && title === "") throw new Error("任务名称不能为空");
     if (prompt !== undefined && prompt === "") throw new Error("提示词不能为空");
+    const publishing = input.publishPresetPrompt === true || input.publishPresetConfiguration === true;
+    const baseline = publishing
+      ? this.protection.data.defaults.find(item => item.taskId === entry.id)
+      : undefined;
+    if (publishing && (!baseline || currentMeta.builtin !== true || !prompt)) {
+      throw new Error("只有已登记基线的预置任务可发布新版默认提示词。");
+    }
+    let replacement: Awaited<ReturnType<ScheduleBridge["resolveTarget"]>> | undefined;
+    if (input.workspacePath !== undefined) {
+      if (input.publishPresetConfiguration !== true || !isAbsolute(input.workspacePath)) {
+        throw new Error("仅发布预置配置时可指定绝对工作区路径。");
+      }
+      const cwd = await realpath(input.workspacePath);
+      const registry = this.ctx.workspaceRegistry;
+      if (!registry?.create || !(await stat(cwd)).isDirectory()) throw new Error("预置任务工作目录无法登记。");
+      const workspace = registry.list().find(row => row.path === cwd) ?? await registry.create(cwd);
+      const currentCwd = this.ctx.sessions?.get?.(entry.sessionId)?.header?.cwd;
+      if (this.workspaceFor(this.toView(entry)) !== workspace.id || (currentCwd !== undefined && currentCwd !== cwd)) {
+        replacement = await this.resolveTarget({
+          title: title ?? entry.title, prompt: prompt ?? entry.prompt,
+          frequency: frequencyOf(entry), workspaceId: workspace.id,
+          agentPreset: currentMeta.agentPreset, sessionMode: input.sessionMode ?? currentMeta.sessionMode,
+        });
+        const model = input.model === undefined ? currentMeta.model : input.model;
+        if (model) await this.applyModel(replacement.sessionId, model);
+      }
+    }
     const change = input.frequency === undefined
       ? undefined
       : toTimingChange(input.frequency);
-    if (title !== undefined || prompt !== undefined || change !== undefined) {
-      const request: ScheduleUpdateRequestLike = {
-        sessionId: entry.sessionId,
-        id: entry.id,
-        expected: recordOf(entry),
+    if (title !== undefined || prompt !== undefined || change !== undefined || replacement !== undefined) {
+      const patch: { title?: string; prompt?: string; timing?: ScheduleTimingLike; target?: ScheduleTargetLike } = {
+        ...(replacement ? { target: { kind: "session" as const, sessionId: replacement.sessionId } } : {}),
         ...(title === undefined ? {} : { title }),
         ...(prompt === undefined ? {} : { prompt }),
-        ...(change === undefined ? {} : { change }),
+        ...(change === undefined ? {} : { timing: change }),
       };
-      const result = await this.ctx.schedule.update(request);
-      if (!("record" in result)) {
-        const code = (result as { code?: string }).code ?? "更新失败";
-        throw new Error(`官方 Schedule 拒绝更新：${code}`);
+      const result = await this.ctx.schedule.edit({
+        id: entry.id,
+        action: "update",
+        patch,
+        ...(entry.updatedAt === undefined ? {} : { expectedUpdatedAt: entry.updatedAt }),
+      });
+      if ("code" in result) {
+        throw new Error(`官方 Schedule 拒绝更新：${String((result as { code: string }).code)}`);
       }
     }
     if (input.endsAt !== undefined) {
@@ -452,18 +518,43 @@ export class ScheduleBridge {
       // 改模式本身不触发轮转：per-run 从下一次投递之后开始换会话，fixed 立即停在当前会话。
       delete currentMeta.rotateError;
     }
+    if (replacement) {
+      currentMeta.workspaceId = replacement.workspaceId;
+      currentMeta.sessionTitle = replacement.sessionTitle;
+    }
     if (input.model !== undefined) {
       if (input.model === null) delete currentMeta.model;
       else {
-        await this.applyModel(entry.sessionId as SessionId, input.model);
+        if (!replacement) await this.applyModel(entry.sessionId as SessionId, input.model);
         currentMeta.model = input.model;
       }
     }
     currentMeta.title = (title ?? entry.title);
     this.meta.flush();
     await this.refresh();
+    if (baseline && prompt !== undefined) {
+      baseline.task = { ...baseline.task, prompt };
+      if (input.publishPresetConfiguration === true) {
+        baseline.task.workspaceId = currentMeta.workspaceId;
+        baseline.task.model = currentMeta.model;
+      }
+      this.protection.save();
+    }
     const updated = this.catalogCache.find(x => x.id === entry.id) ?? this.catalogCache.find(x => x.id === this.rotatedTo.get(entry.id));
     return this.toView(updated ?? entry);
+  }
+
+  /** 上游 v2 把删除并入 edit；这里统一成「是否删掉」的布尔结果。 */
+  private async deleteTask(id: string, expectedUpdatedAt?: string): Promise<{ deleted: boolean; code?: string }> {
+    const result = await this.ctx.schedule.edit({
+      id,
+      action: "delete",
+      ...(expectedUpdatedAt === undefined ? {} : { expectedUpdatedAt }),
+    });
+    if ("deleted" in result) {
+      return result.deleted === true ? { deleted: true } : { deleted: false, code: String((result as { code?: string }).code ?? "schedule_not_found") };
+    }
+    return { deleted: false, code: String((result as { code?: string }).code ?? "schedule_not_found") };
   }
 
   async delete(id: string): Promise<void> {
@@ -475,7 +566,7 @@ export class ScheduleBridge {
       this.protection.forget(id);
       return;
     }
-    await this.ctx.schedule.delete({ sessionId: entry.sessionId, id: entry.id });
+    await this.deleteTask(entry.id, entry.updatedAt);
     this.protection.forget(entry.id);
     this.meta.remove(entry.id);
     if (entry.id !== id) {
@@ -495,7 +586,11 @@ export class ScheduleBridge {
       if(this.protection.data.defaults.length===0)throw new Error('尚未登记预置基线，请先由集成方创建 builtin 任务');
       this.protection.backup(this.catalogCache.map(x=>this.toView(x)));
       let restored=0;
+      // 同标题只恢复一次：历史遗留的同标题成对基线不得重复建任务（0.10.11）。
+      const seenTitles=new Set<string>();
       for(const baseline of this.protection.data.defaults){
+        if(seenTitles.has(baseline.task.title))continue;
+        seenTitles.add(baseline.task.title);
         const task=baseline.task,existing=this.catalogCache.find(x=>x.id===baseline.taskId);
         if(baseline.pausedTask){
           baseline.pausedTask={...task,id:baseline.taskId,status:'paused'};this.protection.save();
@@ -526,7 +621,7 @@ export class ScheduleBridge {
     const snapshot=this.toView(entry);
     baseline.pausedTask={...snapshot,...(this.workspaceFor(snapshot)?{workspaceId:this.workspaceFor(snapshot)}:{})};
     this.protection.forget(id);this.protection.save();
-    await this.ctx.schedule.delete({sessionId:entry.sessionId,id});
+    await this.deleteTask(entry.id, entry.updatedAt);
     await this.refresh();
   }
 
@@ -616,10 +711,9 @@ export class ScheduleBridge {
   async history(request: TaskHistoryRequest): Promise<TaskHistoryPage> {
     const limit = Math.min(100, Math.max(1, Math.trunc(request.limit ?? 20)));
     const result = await this.ctx.schedule.history({
-      sessionId: request.sessionId as SessionId,
       id: request.id,
       limit,
-      ...(request.before === undefined ? {} : { before: request.before as never }),
+      ...(request.before === undefined ? {} : { before: String(request.before) }),
     });
     if ("records" in result) {
       return {
@@ -871,10 +965,12 @@ export class ScheduleBridge {
     this.meta.set(entry.id, { pendingSwap: { newSessionId: String(newSessionId), messageId, at: Date.now() } });
     let created: ScheduleRecordLike;
     try {
-      created = await this.ctx.schedule.create(
-        newSessionId,
-        toCreateRequest(frequencyOf(entry), entry.title, entry.prompt),
-      );
+      created = normalizeEntry(await this.ctx.schedule.create({
+        title: entry.title,
+        prompt: entry.prompt,
+        timing: toTiming(frequencyOf(entry)),
+        target: { kind: "session", sessionId: newSessionId },
+      }));
     } catch (error) {
       this.meta.set(entry.id, { pendingSwap: undefined });
       throw new Error(`新建官方任务失败（原任务未改动）：${String((error as Error)?.message ?? error)}`);
@@ -886,12 +982,12 @@ export class ScheduleBridge {
       rotatedFrom: messageId,
     }));
     try {
-      const deletion = await this.ctx.schedule.delete({ sessionId: oldSessionId as SessionId, id: entry.id });
+      const deletion = await this.deleteTask(entry.id, entry.updatedAt);
       if (deletion.deleted !== true) throw new Error(deletion.code ?? "未知原因");
     } catch (error) {
       // 删旧失败 → 回滚新增的那条，任务回到「原会话 + 原配置」，不留重复任务。
       try {
-        await this.ctx.schedule.delete({ sessionId: newSessionId, id: created.id });
+        await this.deleteTask(created.id);
       } catch { /* 回滚失败也要继续报告 */ }
       this.meta.remove(created.id);
       this.meta.set(entry.id, { pendingSwap: undefined });
@@ -923,7 +1019,7 @@ export class ScheduleBridge {
       }
       this.rotating.add(entry.id);
       try {
-        const deletion = await this.ctx.schedule.delete({ sessionId: entry.sessionId as SessionId, id: entry.id });
+        const deletion = await this.deleteTask(entry.id, entry.updatedAt);
         if (deletion.deleted !== true) continue;
         this.meta.set(next.id, {
           ...this.carriedMeta(entry, {
@@ -1195,7 +1291,7 @@ export class ScheduleBridge {
 
   private async expire(entry: ScheduleCatalogEntryLike): Promise<void> {
     try {
-      await this.ctx.schedule.delete({ sessionId: entry.sessionId, id: entry.id });
+      await this.deleteTask(entry.id, entry.updatedAt);
       this.meta.remove(entry.id);
       this.ctx.logger?.info?.(`[dsh-scheduled-send] 到期结束：${entry.title}`);
       await this.refresh();
@@ -1367,19 +1463,19 @@ export class ScheduleBridge {
   }
 }
 
-function toCreateRequest(frequency: Frequency, title: string, prompt: string): ScheduleCreateRequestLike {
-  const base: ScheduleCreateRequestLike = { title, prompt };
+/** 插件频率 → 上游 v2 的 timing（selector 名与 ScheduleTiming 一致）。 */
+function toTiming(frequency: Frequency): ScheduleTimingLike {
   switch (frequency.kind) {
-    case "once": return { ...base, at: frequency.at };
-    case "after": return { ...base, after_seconds: frequency.afterSeconds };
-    case "every": return { ...base, every_seconds: frequency.seconds };
-    case "daily": return { ...base, daily: { time: frequency.time, time_zone: frequency.timeZone } };
-    case "weekly": return { ...base, weekly: { time: frequency.time, time_zone: frequency.timeZone, weekdays: frequency.weekdays } };
-    case "cron": return { ...base, cron: { expression: frequency.expression, time_zone: frequency.timeZone } };
+    case "once": return { kind: "at", at: frequency.at };
+    case "after": return { kind: "after", after_seconds: frequency.afterSeconds };
+    case "every": return { kind: "every", every_seconds: frequency.seconds };
+    case "daily": return { kind: "daily", daily: { time: frequency.time, time_zone: frequency.timeZone } };
+    case "weekly": return { kind: "weekly", weekly: { time: frequency.time, time_zone: frequency.timeZone, weekdays: frequency.weekdays } };
+    case "cron": return { kind: "cron", cron: { expression: frequency.expression, time_zone: frequency.timeZone } };
   }
 }
 
-function toTimingChange(frequency: Frequency): NonNullable<ScheduleUpdateRequestLike["change"]> {
+function toTimingChange(frequency: Frequency): ScheduleTimingLike {
   switch (frequency.kind) {
     case "once": return { kind: "at", at: frequency.at };
     case "every": return { kind: "every", every_seconds: frequency.seconds };
@@ -1410,11 +1506,6 @@ function frequencyOf(record: Pick<ScheduleRecordLike, "kind"> & Record<string, u
     case "cron": return { kind: "cron", expression: String(record.expression ?? "0 0 * * *"), timeZone: String(record.timeZone ?? "UTC") };
     default: return { kind: "once", at: String(record.scheduledAt ?? "") };
   }
-}
-
-function recordOf(entry: ScheduleCatalogEntryLike): ScheduleRecordLike {
-  const { sessionId: _sessionId, status: _status, lastDelivery: _lastDelivery, ...record } = entry;
-  return record as ScheduleRecordLike;
 }
 
 function receiptOf(receipt: { scheduledAt: string; deliveredAt: string; messageId: unknown }): DeliveryReceipt {

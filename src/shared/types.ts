@@ -231,6 +231,11 @@ export interface TaskUpdateRequest {
   id: string;
   title?: string;
   prompt?: string;
+  /** 集成方显式发布新版预置提示词，同时更新恢复默认基线。 */
+  publishPresetPrompt?: boolean;
+  /** 发布提示词与模型。知识库任务可同时指定已存在的本机工作目录。 */
+  publishPresetConfiguration?: boolean;
+  workspacePath?: string;
   frequency?: Frequency;
   /** null = 清除截止时间（长期有效）；undefined = 保留。 */
   endsAt?: number | null;

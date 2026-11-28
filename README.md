@@ -1,14 +1,22 @@
 # dsh-scheduled-send
 
+## 预置执行目录与默认模型（0.10.14）
+
+日报、周报、月报和年度总结在当前知识库 data 根目录开独立任务会话。发布工具使用宿主注册工作区，再以原任务 ID 更新目标。提示词、默认模型与工作区同步持久化到恢复默认基线。新会话的目录和模型可从任务详情与宿主记录回读。
+
+生产六项预置使用 `goai/deepseek-v4.1-flash-1017`。两项公开研究在报告工作区运行，由办公模式调用 Report Studio，成对写 PDF 和 Word。
+
+
+
 DSH 定时任务插件：给**提示词**设定发送计划（单次 / 每天 / 每周 / 固定间隔 / Cron），
 到点由宿主**官方 Schedule 服务**投递进目标会话（常驻 host 进程，页面关闭仍触发）。
 本插件不重写调度，只补官方没有的四件事——**管理表单、有效期、执行状态观察、通知联动**，
 并让「定时任务」页取代官方「自动化任务」入口。
 
-现行版本 **0.10.9**（任务页新增**跨轮转的运行历史**：每次投递落在哪个会话 + 该次执行结果，
-per-run 轮转、重启、任务 id 变化都不丢）；生产 `~/.dsh-dev/profiles/web` 现为 0.10.7（**未重启**，
-3082 仍跑 0.10.6 的模块图；官方 `ui-schedule` 已在 profile patch 中 `disabled`），
-0.10.8/0.10.9 待用户同意后统一安装重启；版本历史见 [CHANGELOG.md](CHANGELOG.md)。
+现行版本 **0.10.13**（适配上游 Schedule v2 契约：`create(request{timing,target})` / `edit` /
+catalog 条目 `target.sessionId`——修复 11-01 上游升级后新建、轮转、恢复默认、编辑删除全部失效的故障）；
+主区任务页可滚动至列表末尾，设置中的内嵌列表跟随设置页滚动。集成方显式发布预置提示词会更新恢复默认的基线。0.10.11 已修复预置任务恢复时重复创建的问题。
+版本历史见 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 效果预览
 
@@ -98,11 +106,12 @@ WorkBuddy 式创建表单（频率 / 有效期 / 目标会话 / Agent 模式 / �
 一律 **tgz 安装**（不用 link）；与 dsh-notify-alert ≥0.9.0 同装才有执行状态推送：
 
 ```bash
-pnpm check && npm pack        # 门禁构建 + 八组测试 + 打包 → dsh-scheduled-send-0.10.9.tgz
+pnpm check && npm pack        # 门禁构建 + 八组测试 + 打包 → dsh-scheduled-send-0.10.13.tgz
+# 重启后验收：node scripts/verify-v2-restart.mjs --token <启动token> --expect 0.10.13
 
 # Ubuntu 源码版（CLI 不在 PATH；脚本默认 DSH_HOME=~/.dsh-dev、profile=web）
 DSH_CLI=<cli 绝对路径> ops/linux/install-plugin.sh \
-  dsh-plugins/dsh-scheduled-send/dsh-scheduled-send-0.10.9.tgz --apply
+  dsh-plugins/dsh-scheduled-send/dsh-scheduled-send-0.10.13.tgz --apply
 
 # Windows 桌面版
 "<安装目录>/resources/runtime/cli/bin/dsh.cmd" plugin --profile desktop add <tgz 绝对路径>
@@ -137,7 +146,7 @@ pnpm e2e                # 端到端 API：node scripts/e2e-3082.mjs [base] --tok
 
 | 环境 | 支持度 | 验证状态 |
 |---|---|---|
-| `ubuntu-4090`（源码构建，127.0.0.1:3082 + CF Tunnel 公网） | 全量 | 生产 `~/.dsh-dev/profiles/web` 已装 0.10.7 但**未重启**（3082 仍跑 0.10.6 模块图）；0.9.5 时的 API e2e、Playwright UI、真实定时任务执行 + 微信推送全链路已通过；**0.10.8/0.10.9 只在隔离 home（`ops/validation/sched-per-run-20261028` 3088 / `ops/validation/sched-history-20261028` 3089）做过真跑验证，未装生产** |
+| `ubuntu-4090`（源码构建，127.0.0.1:3082 + CF Tunnel 公网） | 全量 | 生产 `~/.dsh-dev/profiles/web` 已装 **0.10.9**（11-01 起因上游 schedule v2 契约断裂，新建/轮转/恢复默认失效，见 `docs/管理/RMP-风险管理.md` 事故 0805）；**0.10.10** 已在隔离实例 3084 真跑验证（创建/更新/删除/恢复默认/per-run 轮转全通，日志 `ops/logs/sched-v2-0.10.10-iso-3084.log`）；**0.10.11** 已装生产 profile，**待重启生效**（修「恢复默认重复建任务」） |
 | `windows-lite`（官方桌面版 profile `desktop`） | 全量 | **未在 Windows 实测**。调度跑在桌面 host 进程内，「离开电脑仍触发」前提是 dsh 进程保持运行；装完须**托盘退出后重开**才生效 |
 
 - 数据层：官方 `storages/schedule.json`（任务真身）+ `<stateDir>/tasks-meta.json`（插件元数据），
@@ -241,3 +250,14 @@ per-run 轮转 = 删旧官方任务建新任务，于是官方 `history()` 对�
 插件状态目录新增 `task-protection.json`（周期配置、预置基线、暂停与迁移意图）及 `reset-backups/`（恢复前配置备份）。它们只保存在本机，不提交会话/提示词。调度、时间计算和投递仍全部走官方服务；插件不自建调度器。原工作区失效时保留配置并在列表提示错误，修复工作区后重试。
 
 实现与验收见 [归档保护任务](docs/管理/PP-20261026-归档保护与默认恢复.md)。Ubuntu 隔离和生产结果以任务记录为准，Windows 未实测。
+
+### 定时研究报告预置
+
+管理根的 `ops/linux/register-research-reports.mjs` 通过 Scheduled Send 的公开接口注册两个 `builtin: true` 预置。需要报告工作台 0.7.14 的内置模板、可用的办公模式和 DeepSeek 官方 Flash。每次新建任务会话，研究、独立评审和交付按同一报告窗口执行。
+
+| 任务 | 上海时区计划 | 取数范围 | PDF 和 DOCX 子目录 |
+|---|---|---|---|
+| 中国银行 BOC 公开舆情周报 | 每周日 18:00 | 上周日 18:00 至本周日 18:00 | `boc-public-opinion/` |
+| AI 产业链追踪研报 | 每日 08:00 | 前日 18:00 至当日 08:00 | `ai-industry-chain-research/` |
+
+两个窗口均含起点、不含截止时刻；补投用官方原计划触发时间。注册脚本默认检查前置条件，传 `--apply` 才创建预置。重跑会核对同名任务现状，有冲突则给出错误。用户已有的其他预置任务保留。报告格式和证据要求由对应工作台模板和提示词约束。

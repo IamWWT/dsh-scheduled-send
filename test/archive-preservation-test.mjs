@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {mkdtempSync} from 'node:fs';
+import {mkdtempSync,readFileSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {ScheduleBridge} from '../lib/index.js';
@@ -10,7 +10,7 @@ const ctx={
  on:(name,fn)=>{const set=listeners.get(name)||new Set();listeners.set(name,set);set.add(fn);return()=>set.delete(fn)},
  sessions:{get:id=>sessions.get(id)},
  sessionController:{create:async()=>{const sessionId='session-'+ ++sequence;sessions.set(sessionId,{id:sessionId,header:{cwd:'/test'}});workspaces[0].sessionIds.push(sessionId);return{sessionId}},rename:async()=>{},prompt:async()=>{}},
- schedule:{catalog:async()=>structuredClone(rows),create:async(sessionId,r)=>{const record={id:'schedule-'+ ++sequence,title:r.title,prompt:r.prompt,kind:r.every_seconds?'every':r.at?'at':'cron',everySeconds:r.every_seconds,expression:r.cron?.expression,timeZone:r.cron?.time_zone,scheduledAt:r.at||new Date(Date.now()+86400000).toISOString()};rows.push({...record,sessionId,status:'active'});return record},update:async r=>{const e=rows.find(x=>x.id===r.id);if(!e)return{id:r.id,updated:false,code:'missing'};if(r.title)e.title=r.title;if(r.prompt)e.prompt=r.prompt;return{id:r.id,updated:true,record:e}},delete:async({id})=>{const i=rows.findIndex(x=>x.id===id);if(i<0)return{deleted:false};rows.splice(i,1);return{deleted:true}}}
+ schedule:{catalog:async()=>structuredClone(rows),create:async r=>{const t=r.timing,record={id:'schedule-'+ ++sequence,title:r.title,prompt:r.prompt,kind:t.kind,everySeconds:t.every_seconds,expression:t.cron?.expression,timeZone:t.cron?.time_zone||t.daily?.time_zone,scheduledAt:t.at||new Date(Date.now()+86400000).toISOString()};const target=r.target||{kind:'new_once',sessionId:'session-'+ ++sequence};rows.push({...record,target,status:'active'});return{...record,target,status:'active'}},edit:async r=>{if(r.action==='delete'){const i=rows.findIndex(x=>x.id===r.id);if(i<0)return{id:r.id,deleted:false,code:'missing'};rows.splice(i,1);return{id:r.id,deleted:true}}const e=rows.find(x=>x.id===r.id);if(!e)return{id:r.id,code:'missing'};if(r.patch.title)e.title=r.patch.title;if(r.patch.prompt)e.prompt=r.patch.prompt;return{...e}}}
 };
 let bridge=new ScheduleBridge(ctx,state,'test');bridge.start();
 const recurring=await bridge.create({title:'周期任务',prompt:'归档后仍保留',workspaceId:'workspace',frequency:{kind:'every',seconds:86400},builtin:true});
@@ -18,7 +18,7 @@ const once=await bridge.create({title:'一次性任务',prompt:'归档遵循宿�
 // Same public archive sequence as WorkspaceRegistry + official Schedule: durable
 // archived membership, then workspace/session-stop deletes original-session rows.
 archived.push(recurring.sessionId);
-for(let i=rows.length-1;i>=0;i--)if(rows[i].sessionId===recurring.sessionId)rows.splice(i,1);
+for(let i=rows.length-1;i>=0;i--)if(rows[i].target?.sessionId===recurring.sessionId)rows.splice(i,1);
 for(const fn of listeners.get('schedule/changed')||[])fn();
 const after=await bridge.list();
 assert.equal(after.filter(x=>x.title==='周期任务').length,1,'recurring task survives archive exactly once');
@@ -54,5 +54,27 @@ await bridge.update({id:resetTask.id,model:{provider:'test',model:'temporary'}})
 assert((await bridge.list())[0].model);
 await bridge.restoreDefaults();
 assert.equal((await bridge.list())[0].model,undefined,'default reset clears non-baseline model override');
+const factoryTask=(await bridge.list())[0];
+await bridge.update({id:factoryTask.id,prompt:'新版发布',publishPresetPrompt:true});
+assert.equal(bridge.defaults().defaults[0].definition.prompt,'新版发布','publish updates factory prompt');
+await bridge.update({id:factoryTask.id,prompt:'用户改写'});
+await bridge.restoreDefaults();
+assert.equal((await bridge.list())[0].prompt,'新版发布','ordinary edits preserve published factory prompt');
 bridge.stop();
-console.log('PASS archive migration, one-off stop, builtin identity, pause/restart/resume, default reset and explicit delete');
+// 0.10.11：历史遗留的同标题成对基线不得让「恢复默认」重复建任务
+//（2026-11-06 生产实测：defaults 里成对旧/新基线，一次恢复默认多出 4 个重复任务）。
+const protectionPath=join(state,'task-protection.json');
+const protection=JSON.parse(readFileSync(protectionPath,'utf8'));
+const firstBaseline=protection.defaults[0];
+const legacyId='legacy-'+firstBaseline.taskId;
+protection.defaults.push({key:legacyId,taskId:legacyId,task:{...firstBaseline.task,id:legacyId}});
+writeFileSync(protectionPath,JSON.stringify(protection,null,2));
+assert.equal(new Set(protection.defaults.map(x=>x.task.title)).size < protection.defaults.length,true,'测试前置：构造了同标题成对基线');
+for(let i=rows.length-1;i>=0;i--)rows.splice(i,1);
+const dupBridge=new ScheduleBridge(ctx,state,'test');dupBridge.start();
+await dupBridge.restoreDefaults();
+assert.equal(rows.filter(x=>x.title===firstBaseline.task.title).length,1,'同标题成对基线只重建一个任务');
+await dupBridge.restoreDefaults();
+assert.equal(rows.filter(x=>x.title===firstBaseline.task.title).length,1,'重复恢复默认仍只保留一个任务');
+dupBridge.stop();
+console.log('PASS archive migration, one-off stop, builtin identity, pause/restart/resume, default reset and explicit delete, duplicate baseline dedup');

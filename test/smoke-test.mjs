@@ -29,38 +29,39 @@ function createSchedule() {
     async catalog() {
       return entries.map(e => ({ ...e }));
     },
-    async create(sessionId, request) {
-      this.calls.push({ op: "create", sessionId, request });
+    async create(request) {
+      this.calls.push({ op: "create", request });
       seq += 1;
+      const timing = request.timing;
       const record = {
         id: `schedule-${seq}`,
-        kind: request.at !== undefined ? "at" : request.every_seconds !== undefined ? "every"
-          : request.daily !== undefined ? "daily" : request.weekly !== undefined ? "weekly"
-            : request.cron !== undefined ? "cron" : "after",
+        kind: timing.kind,
         title: request.title,
         prompt: request.prompt,
-        scheduledAt: request.at ?? nextIso(),
-        ...(request.every_seconds === undefined ? {} : { everySeconds: request.every_seconds }),
-        ...(request.cron === undefined ? {} : { expression: request.cron.expression, timeZone: request.cron.time_zone }),
+        scheduledAt: timing.kind === "at" ? timing.at : nextIso(),
+        ...(timing.kind === "every" ? { everySeconds: timing.every_seconds } : {}),
+        ...(timing.kind === "after" ? { afterSeconds: timing.after_seconds } : {}),
+        ...(timing.kind === "daily" ? { time: timing.daily.time, timeZone: timing.daily.time_zone } : {}),
+        ...(timing.kind === "cron" ? { expression: timing.cron.expression, timeZone: timing.cron.time_zone } : {}),
       };
-      entries.push({ ...record, sessionId, status: "active" });
-      return record;
+      const target = request.target ?? { kind: "new_once", sessionId: `sess-new-${seq}` };
+      entries.push({ ...record, target, status: "active" });
+      return { ...record, target, status: "active" };
     },
-    async update(request) {
-      this.calls.push({ op: "update", request });
+    async edit(request) {
+      this.calls.push({ op: "edit", request });
       const entry = entries.find(e => e.id === request.id);
-      if (entry === undefined) return { id: request.id, updated: false, code: "schedule_not_found" };
-      if (request.title !== undefined) entry.title = request.title;
-      if (request.prompt !== undefined) entry.prompt = request.prompt;
-      if (request.change?.kind === "every") entry.everySeconds = request.change.every_seconds;
-      return { id: entry.id, updated: true, record: { ...entry } };
-    },
-    async delete(request) {
-      this.calls.push({ op: "delete", request });
-      const i = entries.findIndex(e => e.id === request.id);
-      if (i === -1) return { id: request.id, deleted: false, code: "schedule_not_found" };
-      entries.splice(i, 1);
-      return { id: request.id, deleted: true };
+      if (request.action === "delete") {
+        const i = entries.findIndex(e => e.id === request.id);
+        if (i === -1) return { id: request.id, deleted: false, code: "schedule_not_found" };
+        entries.splice(i, 1);
+        return { id: request.id, deleted: true };
+      }
+      if (entry === undefined) return { id: request.id, code: "schedule_not_found" };
+      if (request.patch.title !== undefined) entry.title = request.patch.title;
+      if (request.patch.prompt !== undefined) entry.prompt = request.patch.prompt;
+      if (request.patch.timing?.kind === "every") entry.everySeconds = request.patch.timing.every_seconds;
+      return { ...entry };
     },
     async deleteInactive() {
       this.calls.push({ op: "deleteInactive" });
@@ -285,7 +286,7 @@ const legacyDelivered = await bridge.create({
 // 模拟宿主 bootstrap 把两者按 cwd 重新挂回工作区（重启后必然发生）
 attached.add(legacy.sessionId);
 attached.add(legacyDelivered.sessionId);
-const deliveredEntry = schedule.entries.find(e => e.sessionId === legacyDelivered.sessionId);
+const deliveredEntry = schedule.entries.find(e => e.target?.sessionId === legacyDelivered.sessionId);
 deliveredEntry.lastDelivery = { scheduledAt: new Date().toISOString(), deliveredAt: new Date().toISOString(), messageId: "msg-legacy" };
 bridge.stop();
 

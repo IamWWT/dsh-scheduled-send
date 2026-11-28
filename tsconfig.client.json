@@ -10,7 +10,12 @@
     "esModuleInterop": true,
     "resolveJsonModule": true,
     "allowImportingTsExtensions": true,
-    "types": ["node"]
+    "types": ["node"],
+    "paths": {
+      "react": ["../../deepseek-harness/node_modules/@types/react/index.d.ts"],
+      "react-dom": ["../../deepseek-harness/node_modules/@types/react-dom/index.d.ts"],
+      "react/jsx-runtime": ["../../deepseek-harness/node_modules/@types/react/jsx-runtime.d.ts"]
+    }
   },
   "include": ["src/client/**/*.ts", "src/shared/**/*.ts"]
 }

@@ -190,7 +190,10 @@ window.__ModuleLoader__?.load({
             (props: Record<string, unknown>) => React.createElement(
               SectionErrorBoundary as never,
               null,
-              React.createElement(ui.TaskPage as never, { ...props, ...injected } as never),
+              React.createElement("div",
+                { className: "dss-main-scroll", role: "region", "aria-label": "定时任务页面", tabIndex: 0 },
+                React.createElement(ui.TaskPage as never, { ...props, ...injected } as never),
+              ),
             ),
           ));
         slots.inject("sidebar.panellist", () =>

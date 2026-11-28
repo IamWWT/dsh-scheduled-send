@@ -40,40 +40,41 @@ function createSchedule() {
     async catalog() {
       return entries.map(e => ({ ...e }));
     },
-    async create(sessionId, request) {
-      calls.push({ op: "create", sessionId, request });
+    async create(request) {
+      calls.push({ op: "create", request });
       seq += 1;
+      const timing = request.timing;
       const record = {
         id: `schedule-${seq}`,
-        kind: request.at !== undefined ? "at" : request.every_seconds !== undefined ? "every"
-          : request.daily !== undefined ? "daily" : request.weekly !== undefined ? "weekly"
-            : request.cron !== undefined ? "cron" : "after",
+        kind: timing.kind,
         title: request.title,
         prompt: request.prompt,
-        scheduledAt: request.at ?? iso(3600_000),
-        ...(request.every_seconds === undefined ? {} : { everySeconds: request.every_seconds }),
-        ...(request.daily === undefined ? {} : { time: request.daily.time, timeZone: request.daily.time_zone }),
+        scheduledAt: timing.kind === "at" ? timing.at : iso(3600_000),
+        ...(timing.kind === "every" ? { everySeconds: timing.every_seconds } : {}),
+        ...(timing.kind === "after" ? { afterSeconds: timing.after_seconds } : {}),
+        ...(timing.kind === "daily" ? { time: timing.daily.time, timeZone: timing.daily.time_zone } : {}),
+        ...(timing.kind === "cron" ? { expression: timing.cron.expression, timeZone: timing.cron.time_zone } : {}),
       };
-      entries.push({ ...record, sessionId, status: "active" });
-      return record;
+      const target = request.target ?? { kind: "new_once", sessionId: `sess-new-${seq}` };
+      entries.push({ ...record, target, status: "active" });
+      return { ...record, target, status: "active" };
     },
-    async update(request) {
-      calls.push({ op: "update", request });
-      const entry = entries.find(e => e.id === request.id);
-      if (entry === undefined) return { id: request.id, updated: false, code: "schedule_not_found" };
-      return { id: entry.id, updated: true, record: { ...entry } };
-    },
-    async delete(request) {
-      calls.push({ op: "delete", request });
-      if (state.failDeleteOnce === request.id) {
-        state.failDeleteOnce = null;
-        throw new Error("模拟删旧失败");
+    async edit(request) {
+      calls.push({ op: "edit", request });
+      if (request.action === "delete") {
+        if (state.failDeleteOnce === request.id) {
+          state.failDeleteOnce = null;
+          throw new Error("模拟删旧失败");
+        }
+        if (state.failDeleteAlways === request.id) throw new Error("模拟删除持续失败");
+        const i = entries.findIndex(e => e.id === request.id);
+        if (i === -1) return { id: request.id, deleted: false, code: "schedule_not_found" };
+        entries.splice(i, 1);
+        return { id: request.id, deleted: true };
       }
-      if (state.failDeleteAlways === request.id) throw new Error("模拟删除持续失败");
-      const i = entries.findIndex(e => e.id === request.id);
-      if (i === -1) return { id: request.id, deleted: false, code: "schedule_not_found" };
-      entries.splice(i, 1);
-      return { id: request.id, deleted: true };
+      const entry = entries.find(e => e.id === request.id);
+      if (entry === undefined) return { id: request.id, code: "schedule_not_found" };
+      return { ...entry };
     },
     async deleteInactive() {
       calls.push({ op: "deleteInactive" });
@@ -247,8 +248,8 @@ assert.equal(rotated.lastRunSessionId, firstSession, "「本次执行会话」= 
 assert.match(rotated.lastRunSessionTitle, /^日报-每日日记收集 · /u, "本次执行会话标题可读");
 
 const rotatedCreate = host.schedule.calls.filter(c => c.op === "create").at(-1);
-assert.equal(rotatedCreate.sessionId, secondSession, "新官方任务绑定新会话");
-assert.equal(rotatedCreate.request.daily.time, "09:00:00", "频率配置原样保留");
+assert.equal(rotatedCreate.request.target?.sessionId, secondSession, "新官方任务绑定新会话");
+assert.equal(rotatedCreate.request.timing.daily.time, "09:00:00", "频率配置原样保留");
 assert.equal(rotatedCreate.request.title, "日报-每日日记收集", "标题保留");
 assert.equal(rotatedCreate.request.prompt, "收集今天的日记", "提示词保留");
 
@@ -258,7 +259,7 @@ await bridge.list();
 await bridge.list();
 assert.equal(host.createdSessions.length, afterFirstRotation, "重复刷新不得再建会话（幂等）");
 assert.equal(
-  host.schedule.calls.filter(c => c.op === "delete").length,
+  host.schedule.calls.filter(c => c.op === "edit" && c.request?.action === "delete").length,
   1,
   "同一次投递只删一条旧任务",
 );
@@ -272,7 +273,7 @@ assert.equal(new Set([firstSession, secondSession, thirdSession]).size, 3, "三�
 const next = list.find(t => t.sessionId === thirdSession && t.title === "日报-每日日记收集");
 assert.ok(next !== undefined, "任务已指向第三个（未使用过的）会话");
 assert.equal(next.lastRunSessionId, secondSession, "上一次执行会话跟着前移");
-assert.equal(host.schedule.entries.some(e => e.sessionId === secondSession && e.title === "日报-每日日记收集"), false,
+assert.equal(host.schedule.entries.some(e => e.target?.sessionId === secondSession && e.title === "日报-每日日记收集"), false,
   "第二次执行的任务行已删除");
 
 // ── 6. fixed 任务不受影响 ─────────────────────────────────────────────
@@ -284,7 +285,7 @@ await bridge.list();
 assert.equal(host.createdSessions.length, fixedSessionsBefore, "fixed 任务投递后不建新会话");
 const fixedAfter = host.schedule.entries.find(e => e.id === customTask.id);
 assert.ok(fixedAfter !== undefined, "fixed 任务行保持原 id");
-assert.equal(fixedAfter.sessionId, customTask.sessionId, "fixed 任务始终用一个会话");
+assert.equal(fixedAfter.target?.sessionId, customTask.sessionId, "fixed 任务始终用一个会话");
 
 // ── 7a. 轮转失败（会话建不出来）→ 保留原任务 + 可见错误 ────────────────
 const failTask = await bridge.create({
@@ -340,7 +341,7 @@ assert.equal(
   1,
   "回滚后不得残留重复任务",
 );
-assert.equal(host.schedule.entries.some(e => e.title === "日报-回滚演练" && e.sessionId !== rollbackSession), false,
+assert.equal(host.schedule.entries.some(e => e.title === "日报-回滚演练" && e.target?.sessionId !== rollbackSession), false,
   "回滚后不留指向新会话的任务行");
 
 // ── 8. 半截交换自愈（进程在「建新任务 → 删旧任务」之间退出） ─────────────
@@ -353,10 +354,11 @@ const crashTask = await bridge.create({
 });
 // 手工造出崩溃现场：官方表里同时有旧任务与「新会话上的同标题任务」，旧任务 meta 带 pendingSwap
 const crashNewSession = "sess-crash-new";
-const orphan = await host.schedule.create(crashNewSession, {
+const orphan = await host.schedule.create({
   title: "日报-崩溃演练",
   prompt: "z",
-  daily: { time: "09:00:00", time_zone: "Asia/Shanghai" },
+  timing: { kind: "daily", daily: { time: "09:00:00", time_zone: "Asia/Shanghai" } },
+  target: { kind: "session", sessionId: crashNewSession },
 });
 const metaStorePath = join(stateDir, "tasks-meta.json");
 const metaFile = JSON.parse((await import("node:fs")).readFileSync(metaStorePath, "utf-8"));
