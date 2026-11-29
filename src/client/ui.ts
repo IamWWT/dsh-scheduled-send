@@ -295,7 +295,7 @@ const CSS = `
 .dss-group-head:hover{color:var(--dsw-alias-brand-primary)}
 .dss-input,.dss-sel,.dss-textarea{box-sizing:border-box;width:100%;background:var(--dsw-alias-bg-layer-2);border:0.5px solid var(--dsw-alias-border-l2);border-radius:8px;padding:8px 10px;font-size:13px;color:var(--dsw-alias-label-primary);font-family:inherit;min-height:36px}
 .dss-textarea{min-height:88px;resize:vertical;line-height:1.6}
-.dss-prompt-tools{display:flex;justify-content:flex-end;gap:6px;margin-top:-2px}
+.dss-field-label-row{display:flex;align-items:center;justify-content:space-between;gap:8px}.dss-field-label-row label{font-size:12px;color:var(--dsw-alias-label-secondary)}.dss-prompt-expand{min-height:24px;padding:2px 8px;font-size:11px}
 .dss-prompt-editor{width:min(1100px,100%);height:min(82vh,900px);display:flex;flex-direction:column}
 .dss-prompt-editor textarea{flex:1;min-height:0;resize:none}
 .dss-chip-row{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
@@ -565,10 +565,10 @@ export function makeUI(React: unknown, _ctx: Ctx) {
             h("label", null, "名称"),
             h("input", { className: "dss-input", value: title, maxLength: 120, placeholder: "例如：每日代码审查", onChange: (e: { target: { value: string } }) => setTitle(e.target.value) })),
           h("div", { className: "dss-field" },
-            h("label", null, "提示词"),
-            h("textarea", { className: "dss-textarea", value: prompt, placeholder: "到点后发送给 agent 的完整提示词", onChange: (e: { target: { value: string } }) => setPrompt(e.target.value) }),
-            h("div", { className: "dss-prompt-tools" },
-              h("button", { type: "button", className: "dss-btn-ghost", onClick: () => setPromptExpanded(true) }, "↗ 放大编辑提示词"))),
+            h("div", { className: "dss-field-label-row" },
+              h("label", null, "提示词"),
+              h("button", { type: "button", className: "dss-btn-ghost dss-prompt-expand", onClick: () => setPromptExpanded(true) }, "↗ 放大编辑")),
+            h("textarea", { className: "dss-textarea", value: prompt, placeholder: "到点后发送给 agent 的完整提示词", onChange: (e: { target: { value: string } }) => setPrompt(e.target.value) })),
           h("div", { className: "dss-grid" },
             h("div", { className: "dss-field" },
               h("label", null, "执行频率"),
