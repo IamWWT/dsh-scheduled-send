@@ -240,6 +240,8 @@ export interface TaskUpdateRequest {
   /** null = 清除截止时间（长期有效）；undefined = 保留。 */
   endsAt?: number | null;
   notify?: boolean;
+  /** 新会话或 per-run 下一次轮转使用的 preset；null = 清除插件记录。 */
+  agentPreset?: string | null;
   /** 重新应用模型到绑定会话；null = 仅清插件记录（不回滚会话模型）。 */
   model?: ModelRef | null;
   /** 切换「预置 / 用户自定义」归属。 */

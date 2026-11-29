@@ -522,6 +522,10 @@ export class ScheduleBridge {
       if (input.endsAt === null) delete currentMeta.endsAt;
     }
     if (input.notify !== undefined) currentMeta.notify = input.notify;
+    if (input.agentPreset !== undefined) {
+      if (input.agentPreset === null || input.agentPreset.trim() === "") delete currentMeta.agentPreset;
+      else currentMeta.agentPreset = input.agentPreset.trim();
+    }
     if (input.builtin !== undefined) {
       if (input.builtin) currentMeta.builtin = true;
       else delete currentMeta.builtin;

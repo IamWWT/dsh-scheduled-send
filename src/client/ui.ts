@@ -295,6 +295,16 @@ const CSS = `
 .dss-group-head:hover{color:var(--dsw-alias-brand-primary)}
 .dss-input,.dss-sel,.dss-textarea{box-sizing:border-box;width:100%;background:var(--dsw-alias-bg-layer-2);border:0.5px solid var(--dsw-alias-border-l2);border-radius:8px;padding:8px 10px;font-size:13px;color:var(--dsw-alias-label-primary);font-family:inherit;min-height:36px}
 .dss-textarea{min-height:88px;resize:vertical;line-height:1.6}
+.dss-prompt-tools{display:flex;justify-content:flex-end;gap:6px;margin-top:-2px}
+.dss-prompt-editor{width:min(1100px,100%);height:min(82vh,900px);display:flex;flex-direction:column}
+.dss-prompt-editor textarea{flex:1;min-height:0;resize:none}
+.dss-chip-row{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+.dss-chip{display:inline-flex;align-items:center;min-height:24px;padding:2px 8px;border-radius:999px;border:0.5px solid var(--dsw-alias-border-l2);font-size:11px;color:var(--dsw-alias-label-secondary);background:var(--dsw-alias-bg-layer-2)}
+.dss-chip-accent{color:var(--dsw-alias-brand-primary);border-color:var(--dsw-alias-brand-primary)}
+.dss-card-compact{padding:10px 12px;align-items:center}
+.dss-card-compact .dss-card-main{gap:7px}
+.dss-card-compact .dss-card-actions{max-width:220px}
+.dss-card-detail{margin-top:4px}
 .dss-form{display:flex;flex-direction:column;gap:14px}
 .dss-modal-form{flex:1;min-height:0;overflow:auto;padding-right:2px}
 .dss-modal .dss-actions{position:sticky;bottom:0;background:var(--dsw-alias-bg-overlay);padding:10px 0 2px}
@@ -385,6 +395,7 @@ export function makeUI(React: unknown, _ctx: Ctx) {
     const initialKind = initialFreq === undefined || initialFreq.kind === "after" ? "once" : initialFreq.kind;
     const [title, setTitle] = useState(p.task?.title ?? "");
     const [prompt, setPrompt] = useState(p.task?.prompt ?? "");
+    const [promptExpanded, setPromptExpanded] = useState(false);
     const [kind, setKind] = useState<string>(initialKind);
     const [onceDate, setOnceDate] = useState(dateInput(baseMs));
     const [onceTime, setOnceTime] = useState(timeInput(baseMs, true));
@@ -502,6 +513,7 @@ export function makeUI(React: unknown, _ctx: Ctx) {
               notify,
               sessionMode: mode,
               ...(model !== undefined || p.task?.model !== undefined ? { model: model ?? null } : {}),
+              ...(presetId !== "" || p.task?.agentPreset !== undefined ? { agentPreset: presetId || null } : {}),
             }),
           });
           if (!r.ok) throw new Error(r.error ?? "保存失败");
@@ -554,7 +566,9 @@ export function makeUI(React: unknown, _ctx: Ctx) {
             h("input", { className: "dss-input", value: title, maxLength: 120, placeholder: "例如：每日代码审查", onChange: (e: { target: { value: string } }) => setTitle(e.target.value) })),
           h("div", { className: "dss-field" },
             h("label", null, "提示词"),
-            h("textarea", { className: "dss-textarea", value: prompt, placeholder: "到点后发送给 agent 的完整提示词", onChange: (e: { target: { value: string } }) => setPrompt(e.target.value) })),
+            h("textarea", { className: "dss-textarea", value: prompt, placeholder: "到点后发送给 agent 的完整提示词", onChange: (e: { target: { value: string } }) => setPrompt(e.target.value) }),
+            h("div", { className: "dss-prompt-tools" },
+              h("button", { type: "button", className: "dss-btn-ghost", onClick: () => setPromptExpanded(true) }, "↗ 放大编辑提示词"))),
           h("div", { className: "dss-grid" },
             h("div", { className: "dss-field" },
               h("label", null, "执行频率"),
@@ -619,7 +633,17 @@ export function makeUI(React: unknown, _ctx: Ctx) {
                 h("label", null, "任务会话"),
                 h("div", { className: "dss-note" },
                   `${p.task!.sessionTitle ?? "（无标题）"} · ${p.task!.sessionId}`,
-                  p.task!.agentPreset !== undefined ? h("span", { className: "dss-muted" }, ` · preset：${p.task!.agentPreset}`) : null))
+                  p.task!.agentPreset !== undefined ? h("span", { className: "dss-muted" }, ` · preset：${p.task!.agentPreset}`) : null),
+                h("div", { className: "dss-field" },
+                  h("label", null, "下一次新会话 preset"),
+                  presets.loading
+                    ? h("div", { className: "dss-muted" }, "模式清单加载中…")
+                    : presets.error !== null
+                      ? h("div", { className: "dss-warn" }, `模式清单加载失败：${presets.error}`)
+                      : h("select", { className: "dss-sel", value: presetId, onChange: (e: { target: { value: string } }) => setPresetId(e.target.value) },
+                          h("option", { value: "" }, "不指定（保持当前/系统默认）"),
+                          presets.list.map(x => h("option", { key: x.id, value: x.id }, x.name))),
+                  h("div", { className: "dss-note" }, "当前正在运行的会话 preset 不会被回写；per-run 任务会在下一次轮转时使用此 preset。")))
             : h("div", { className: "dss-form" },
                 h("div", { className: "dss-field" },
                   h("label", null, "发送到"),
@@ -683,6 +707,18 @@ export function makeUI(React: unknown, _ctx: Ctx) {
             h("button", { type: "button", className: "dss-btn", disabled: busy, onClick: () => void submit() }, busy ? "保存中…" : editing ? "保存修改" : "创建任务"),
           ),
         ),
+        promptExpanded
+          ? h("div", { className: "dss-scrim", role: "presentation" },
+              h("div", { className: "dss-modal dss-prompt-editor", role: "dialog", "aria-modal": "true" },
+                h("div", { className: "dss-modal-head" },
+                  h("div", null,
+                    h("div", { className: "dss-modal-title" }, "编辑提示词"),
+                    h("div", { className: "dss-note" }, "保存后回到任务表单；只有点击主表单的“保存修改”才会写入定时任务。")),
+                  h("button", { type: "button", className: "dss-x", "aria-label": "关闭", onClick: () => setPromptExpanded(false) }, "✕")),
+                h("textarea", { className: "dss-textarea", value: prompt, autoFocus: true, onChange: (e: { target: { value: string } }) => setPrompt(e.target.value) }),
+                h("div", { className: "dss-actions" },
+                  h("button", { type: "button", className: "dss-btn-ghost", onClick: () => setPromptExpanded(false) }, "完成编辑"))))
+          : null,
       ),
     );
   };
@@ -768,7 +804,7 @@ export function makeUI(React: unknown, _ctx: Ctx) {
           ? h("div", { className: "dss-note dss-run-summary" }, e.execution.summary)
           : null);
     });
-    return h("div", { className: "dss-card" },
+    return h("div", { className: "dss-card dss-card-compact" },
       h("div", { className: "dss-card-main" },
         h("div", { className: "dss-card-title" },
           t.title,
@@ -778,19 +814,18 @@ export function makeUI(React: unknown, _ctx: Ctx) {
           last !== undefined
             ? h("span", { className: `dss-badge ${executionTone(last.status)}` }, `最近：${statusLabel(last.status)}`)
             : h("span", { className: "dss-badge dss-badge-ended" }, "尚未执行")),
-        h("div", { className: "dss-card-prompt", title: t.prompt }, t.prompt),
-        h("div", { className: "dss-card-meta" },
-          h("span", null, frequencyLabel(t.frequency)),
-          h("span", null, active ? `下次 ${fmtDateTime(t.scheduledAt)} · ${countdown(t.scheduledAt)}` : t.status==='paused'?'暂停期间不触发，恢复后按周期重新排期':'已结束'),
-          t.endsAt !== undefined ? h("span", null, `截止 ${fmtDateTime(t.endsAt)}`) : null,
-          h("span", { title: t.sessionId },
-            `${t.sessionMode === "per-run" ? "下次目标会话" : "会话"} ${t.sessionTitle ?? t.sessionId.slice(0, 12)}`),
-          t.sessionMode === "per-run" && t.lastRunSessionId !== undefined
-            ? h("span", { title: t.lastRunSessionId },
-                `本次执行会话 ${t.lastRunSessionTitle ?? t.lastRunSessionId.slice(0, 12)}`)
-            : null,
-          t.model !== undefined ? h("span", { title: `${t.model.provider}/${t.model.model}` }, `模型 ${t.model.modelName ?? t.model.model}`) : null,
-          t.lastDelivery !== undefined ? h("span", null, `最近投递 ${fmtDateTime(t.lastDelivery.deliveredAt)}`) : null),
+        h("div", { className: "dss-chip-row" },
+          h("span", { className: "dss-chip dss-chip-accent" }, frequencyLabel(t.frequency)),
+          h("span", { className: "dss-chip" }, active ? `下次 ${fmtDateTime(t.scheduledAt)} · ${countdown(t.scheduledAt)}` : t.status === "paused" ? "已暂停" : "已结束"),
+          h("span", { className: "dss-chip" }, t.sessionMode === "per-run" ? "每次新会话" : "固定会话"),
+          t.model !== undefined ? h("span", { className: "dss-chip", title: `${t.model.provider}/${t.model.model}` }, `模型 · ${t.model.modelName ?? t.model.model}`) : h("span", { className: "dss-chip" }, "模型 · 默认"),
+          t.agentPreset !== undefined ? h("span", { className: "dss-chip", title: t.agentPreset }, `preset · ${t.agentPreset}`) : h("span", { className: "dss-chip" }, "preset · 默认"),
+          t.endsAt !== undefined ? h("span", { className: "dss-chip" }, `截止 ${fmtDateTime(t.endsAt)}`) : null),
+        h("div", { className: "dss-card-meta dss-card-detail" },
+          h("span", { title: t.sessionId }, `${t.sessionMode === "per-run" ? "下次目标" : "会话"} · ${t.sessionTitle ?? t.sessionId.slice(0, 12)}`),
+          t.sessionMode === "per-run" && t.lastRunSessionId !== undefined ? h("span", { title: t.lastRunSessionId }, `上次执行 · ${t.lastRunSessionTitle ?? t.lastRunSessionId.slice(0, 12)}`) : null,
+          t.lastDelivery !== undefined ? h("span", null, `最近投递 · ${fmtDateTime(t.lastDelivery.deliveredAt)}`) : null,
+          h("span", { className: "dss-muted", title: t.prompt }, `提示词 ${t.prompt.length} 字`)),
         t.rotateError !== undefined
           ? h("div", { className: "dss-err", role: "alert" },
               `新建会话失败（任务已保留在原会话，按原周期继续执行）：${t.rotateError.message}`)

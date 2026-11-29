@@ -109,6 +109,11 @@ async function verifyArtifacts() {
     for (const k of need) {
       if (!(k in m)) fail(`lib/index.js 缺少导出 ${k}`);
     }
+    // 版本唯一真源：package.json；入口 VERSION 必须同步，否则插件 health/日志会长期报旧版本。
+    const pkgVersion = JSON.parse(readFileSync(root + "/package.json", "utf-8")).version;
+    if (m.VERSION !== pkgVersion) {
+      fail(`入口 VERSION=${JSON.stringify(m.VERSION)} 与 package.json version=${JSON.stringify(pkgVersion)} 不一致`);
+    }
     if (!Array.isArray(m.inject) || !m.inject.includes("webServer")) {
       fail(`lib/index.js 的 inject 应为 ["webServer"]（cordis 依赖声明），实际 ${JSON.stringify(m.inject)}`);
     }
