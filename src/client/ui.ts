@@ -301,6 +301,14 @@ const CSS = `
 .dss-chip-row{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
 .dss-chip{display:inline-flex;align-items:center;min-height:24px;padding:2px 8px;border-radius:999px;border:0.5px solid var(--dsw-alias-border-l2);font-size:11px;color:var(--dsw-alias-label-secondary);background:var(--dsw-alias-bg-layer-2)}
 .dss-chip-accent{color:var(--dsw-alias-brand-primary);border-color:var(--dsw-alias-brand-primary)}
+ .dss-chip-frequency{color:var(--dsw-alias-brand-primary);border-color:var(--dsw-alias-brand-primary)}
+ .dss-chip-next{color:var(--dsw-alias-state-info-primary);border-color:var(--dsw-alias-state-info-primary)}
+ .dss-chip-mode{color:var(--dsw-alias-state-success-primary);border-color:var(--dsw-alias-state-success-primary)}
+ .dss-chip-model{color:var(--dsw-alias-state-warn-primary);border-color:var(--dsw-alias-state-warn-primary)}
+ .dss-chip-preset{color:var(--dsw-alias-state-error-primary);border-color:var(--dsw-alias-state-error-primary)}
+ .dss-chip-end{color:var(--dsw-alias-label-secondary);border-color:var(--dsw-alias-border-l2)}
+ .dss-select-model{border-color:var(--dsw-alias-state-warn-primary);box-shadow:0 0 0 1px color-mix(in srgb,var(--dsw-alias-state-warn-primary) 18%,transparent)}
+ .dss-select-preset{border-color:var(--dsw-alias-state-error-primary);box-shadow:0 0 0 1px color-mix(in srgb,var(--dsw-alias-state-error-primary) 18%,transparent)}
 .dss-card-compact{padding:10px 12px;align-items:center}
 .dss-card-compact .dss-card-main{gap:7px}
 .dss-card-compact .dss-card-actions{max-width:220px}
@@ -548,7 +556,7 @@ export function makeUI(React: unknown, _ctx: Ctx) {
     const sessionRows = p.getSessions?.() ?? [];
     const recurringForm = kind !== "once";
     const modeChecked = recurringForm && sessionMode === "per-run";
-    const modelSelect = h("select", { className: "dss-sel", value: modelKey, onChange: (e: { target: { value: string } }) => setModelKey(e.target.value) },
+    const modelSelect = h("select", { className: "dss-sel dss-select-model", value: modelKey, onChange: (e: { target: { value: string } }) => setModelKey(e.target.value) },
       h("option", { value: "" }, "不指定（跟随会话现状 / 全局默认）"),
       models.list.map(m => h("option", { key: `${m.provider}|${m.model}`, value: `${m.provider}|${m.model}` }, `${m.providerName} · ${m.modelName}`)));
 
@@ -640,7 +648,7 @@ export function makeUI(React: unknown, _ctx: Ctx) {
                     ? h("div", { className: "dss-muted" }, "模式清单加载中…")
                     : presets.error !== null
                       ? h("div", { className: "dss-warn" }, `模式清单加载失败：${presets.error}`)
-                      : h("select", { className: "dss-sel", value: presetId, onChange: (e: { target: { value: string } }) => setPresetId(e.target.value) },
+                      : h("select", { className: "dss-sel dss-select-preset", value: presetId, onChange: (e: { target: { value: string } }) => setPresetId(e.target.value) },
                           h("option", { value: "" }, "不指定（保持当前/系统默认）"),
                           presets.list.map(x => h("option", { key: x.id, value: x.id }, x.name))),
                   h("div", { className: "dss-note" }, "当前正在运行的会话 preset 不会被回写；per-run 任务会在下一次轮转时使用此 preset。")))
@@ -664,7 +672,7 @@ export function makeUI(React: unknown, _ctx: Ctx) {
                           ? h("div", { className: "dss-muted" }, "模式清单加载中…")
                           : presets.error !== null
                             ? h("div", { className: "dss-warn" }, `模式清单加载失败：${presets.error}（可留空用默认）`)
-                            : h("select", { className: "dss-sel", value: presetId, onChange: (e: { target: { value: string } }) => setPresetId(e.target.value) },
+                            : h("select", { className: "dss-sel dss-select-preset", value: presetId, onChange: (e: { target: { value: string } }) => setPresetId(e.target.value) },
                                 h("option", { value: "" }, "不指定（系统默认模式）"),
                                 presets.list.map(x => h("option", { key: x.id, value: x.id }, x.name)))))
                   : h("div", { className: "dss-field" },
@@ -815,12 +823,12 @@ export function makeUI(React: unknown, _ctx: Ctx) {
             ? h("span", { className: `dss-badge ${executionTone(last.status)}` }, `最近：${statusLabel(last.status)}`)
             : h("span", { className: "dss-badge dss-badge-ended" }, "尚未执行")),
         h("div", { className: "dss-chip-row" },
-          h("span", { className: "dss-chip dss-chip-accent" }, frequencyLabel(t.frequency)),
-          h("span", { className: "dss-chip" }, active ? `下次 ${fmtDateTime(t.scheduledAt)} · ${countdown(t.scheduledAt)}` : t.status === "paused" ? "已暂停" : "已结束"),
-          h("span", { className: "dss-chip" }, t.sessionMode === "per-run" ? "每次新会话" : "固定会话"),
-          t.model !== undefined ? h("span", { className: "dss-chip", title: `${t.model.provider}/${t.model.model}` }, `模型 · ${t.model.modelName ?? t.model.model}`) : h("span", { className: "dss-chip" }, "模型 · 默认"),
-          t.agentPreset !== undefined ? h("span", { className: "dss-chip", title: t.agentPreset }, `preset · ${t.agentPreset}`) : h("span", { className: "dss-chip" }, "preset · 默认"),
-          t.endsAt !== undefined ? h("span", { className: "dss-chip" }, `截止 ${fmtDateTime(t.endsAt)}`) : null),
+          h("span", { className: "dss-chip dss-chip-frequency" }, frequencyLabel(t.frequency)),
+          h("span", { className: "dss-chip dss-chip-next" }, active ? `下次 ${fmtDateTime(t.scheduledAt)} · ${countdown(t.scheduledAt)}` : t.status === "paused" ? "已暂停" : "已结束"),
+          h("span", { className: "dss-chip dss-chip-mode" }, t.sessionMode === "per-run" ? "每次新会话" : "固定会话"),
+          t.model !== undefined ? h("span", { className: "dss-chip dss-chip-model", title: `${t.model.provider}/${t.model.model}` }, `模型 · ${t.model.modelName ?? t.model.model}`) : h("span", { className: "dss-chip dss-chip-model" }, "模型 · 默认"),
+          t.agentPreset !== undefined ? h("span", { className: "dss-chip dss-chip-preset", title: t.agentPreset }, `preset · ${t.agentPreset}`) : h("span", { className: "dss-chip dss-chip-preset" }, "preset · 默认"),
+          t.endsAt !== undefined ? h("span", { className: "dss-chip dss-chip-end" }, `截止 ${fmtDateTime(t.endsAt)}`) : null),
         h("div", { className: "dss-card-meta dss-card-detail" },
           h("span", { title: t.sessionId }, `${t.sessionMode === "per-run" ? "下次目标" : "会话"} · ${t.sessionTitle ?? t.sessionId.slice(0, 12)}`),
           t.sessionMode === "per-run" && t.lastRunSessionId !== undefined ? h("span", { title: t.lastRunSessionId }, `上次执行 · ${t.lastRunSessionTitle ?? t.lastRunSessionId.slice(0, 12)}`) : null,
