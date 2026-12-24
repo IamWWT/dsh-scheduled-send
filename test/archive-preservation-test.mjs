@@ -4,13 +4,13 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {ScheduleBridge} from '../lib/index.js';
 const state=mkdtempSync(join(tmpdir(),'dss-archive-')), rows=[], listeners=new Map(), archived=[], sessions=new Map();let sequence=0;
-const workspaces=[{id:'workspace',path:'/test',sessionIds:[]}];
+const workspaces=[{id:'workspace',defaultEnvironmentId:'env-test',sessionIds:[]}];
 const ctx={
- workspaceRegistry:{list:()=>workspaces,get archivedSessionIds(){return archived}},
+ workspaceRegistry:{list:()=>workspaces,environments:{mainDirectory:()=>'/test'},get archivedSessionIds(){return archived}},
  on:(name,fn)=>{const set=listeners.get(name)||new Set();listeners.set(name,set);set.add(fn);return()=>set.delete(fn)},
  sessions:{get:id=>sessions.get(id)},
  sessionController:{create:async()=>{const sessionId='session-'+ ++sequence;sessions.set(sessionId,{id:sessionId,header:{cwd:'/test'}});workspaces[0].sessionIds.push(sessionId);return{sessionId}},rename:async()=>{},prompt:async()=>{}},
- schedule:{catalog:async()=>structuredClone(rows),create:async r=>{const t=r.timing,record={id:'schedule-'+ ++sequence,title:r.title,prompt:r.prompt,kind:t.kind,everySeconds:t.every_seconds,expression:t.cron?.expression,timeZone:t.cron?.time_zone||t.daily?.time_zone,scheduledAt:t.at||new Date(Date.now()+86400000).toISOString()};const target=r.target||{kind:'new_once',sessionId:'session-'+ ++sequence};rows.push({...record,target,status:'active'});return{...record,target,status:'active'}},edit:async r=>{if(r.action==='delete'){const i=rows.findIndex(x=>x.id===r.id);if(i<0)return{id:r.id,deleted:false,code:'missing'};rows.splice(i,1);return{id:r.id,deleted:true}}const e=rows.find(x=>x.id===r.id);if(!e)return{id:r.id,code:'missing'};if(r.patch.title)e.title=r.patch.title;if(r.patch.prompt)e.prompt=r.patch.prompt;return{...e}}}
+ schedule:{catalog:async()=>structuredClone(rows),create:async r=>{const t=r.timing,record={id:'schedule-'+ ++sequence,title:r.title,prompt:r.prompt,kind:t.kind,everySeconds:t.every_seconds,expression:t.cron?.expression,timeZone:t.cron?.time_zone||t.daily?.time_zone,scheduledAt:t.at||new Date(Date.now()+86400000).toISOString()};const target=r.target||{kind:'new_once',sessionId:'session-'+ ++sequence};rows.push({...record,target,status:'active'});return{...record,target,status:'active'}},edit:async r=>{if(r.action==='delete'){const i=rows.findIndex(x=>x.id===r.id);if(i<0)return{id:r.id,deleted:false,code:'missing'};rows.splice(i,1);return{id:r.id,deleted:true}}const e=rows.find(x=>x.id===r.id);if(!e)return{id:r.id,code:'missing'};if(r.patch.title)e.title=r.patch.title;if(r.patch.prompt)e.prompt=r.patch.prompt;if(r.patch.target)e.target=r.patch.target;return{...e}}}
 };
 let bridge=new ScheduleBridge(ctx,state,'test');bridge.start();
 const recurring=await bridge.create({title:'周期任务',prompt:'归档后仍保留',workspaceId:'workspace',frequency:{kind:'every',seconds:86400},builtin:true});
@@ -78,3 +78,68 @@ await dupBridge.restoreDefaults();
 assert.equal(rows.filter(x=>x.title===firstBaseline.task.title).length,1,'重复恢复默认仍只保留一个任务');
 dupBridge.stop();
 console.log('PASS archive migration, one-off stop, builtin identity, pause/restart/resume, default reset and explicit delete, duplicate baseline dedup');
+
+
+const nativeRows = [];
+const archivedRuns = [];
+const busy = new Set(['native-busy']);
+const nativeCtx = {
+  ...ctx,
+  workspaceRegistry: {
+    list: () => workspaces,
+    get archivedSessionIds() { return archivedRuns; },
+    pinnedSessionIds: ['native-pinned'],
+    async archiveSession(id) {
+      if (busy.has(id)) throw new Error('session active');
+      archivedRuns.push(id);
+    },
+  },
+  schedule: { ...ctx.schedule, catalog: async () => structuredClone(nativeRows) },
+};
+const asOf = Date.parse('2026-12-12T00:05:00+08:00');
+const dateBefore = Date.parse('2026-12-11T23:52:00+08:00');
+const dateSame = Date.parse('2026-12-12T00:02:00+08:00');
+const source = {
+  title: '日报', prompt: 'fixture', kind: 'daily', timeZone: 'Asia/Shanghai',
+  scheduledAt: new Date(Date.now()+86400000).toISOString(), status: 'active',
+  target: { kind: 'new', create: { cwd: '/test', agentPreset: 'chief' } },
+};
+const suiteState = mkdtempSync(join(tmpdir(), 'dss-archive-sweep-'));
+const tasks = {}, histories = {};
+for (const [id, sessionId, at, enabled, status, dedicated] of [
+  ['native', 'native-done', dateBefore, undefined, 'success', true],
+  ['today', 'native-today', dateSame, true, 'success', true],
+  ['busy', 'native-busy', dateBefore, true, 'success', true],
+  ['pinned', 'native-pinned', dateBefore, true, 'success', true],
+  ['disabled', 'native-disabled', dateBefore, false, 'success', true],
+  ['failed', 'native-failed', dateBefore, true, 'failed', true],
+  ['old', 'unknown-owner', dateBefore, true, 'success', undefined],
+  ['in-use', 'shared-current', dateBefore, true, 'success', true],
+]) {
+  const messageId = 'delivery-' + id;
+  nativeRows.push({ ...source, id, lastDelivery: { messageId, targetSessionId: sessionId, scheduledAt: new Date(at).toISOString(), deliveredAt: new Date(at).toISOString() } });
+  tasks[id] = { taskKey: id, createdAt: at, sessionMode: 'fixed', archiveNextDay: enabled, notify: true };
+  histories[id] = { entries: [{ at, sessionId, messageId, reason: 'scheduled', dedicatedSession: dedicated, execution: { at, status, durationMs: 0 } }], dropped: 0 };
+}
+nativeRows.push({ ...source, id: 'fixed-reference', target: { kind: 'session', sessionId: 'shared-current' } });
+writeFileSync(join(suiteState, 'tasks-meta.json'), JSON.stringify({ version: 1, tasks, histories }));
+const sweep = new ScheduleBridge(nativeCtx, suiteState, 'test');
+const row = (await sweep.list()).find(item => item.id === 'native');
+assert.equal(row.sessionMode, 'per-run', 'official native new target overrides stale fixed metadata');
+assert.equal(row.lastRunSessionId, 'native-done');
+assert.equal(row.agentPreset, 'chief');
+assert.equal(row.archiveNextDay, true);
+await sweep.archiveCompletedRuns(asOf);
+assert.deepEqual(archivedRuns, ['native-done']);
+busy.clear();
+await sweep.archiveCompletedRuns(asOf);
+assert.deepEqual(archivedRuns, ['native-done', 'native-busy']);
+const next = new ScheduleBridge(nativeCtx, suiteState, 'test');
+archivedRuns.splice(archivedRuns.indexOf('native-done'), 1);
+await next.archiveCompletedRuns(asOf);
+assert.deepEqual(archivedRuns, ['native-busy'], 'manual restoration is respected after restart');
+assert.equal((await next.runHistory({ id: 'native' })).entries[0].archivedAt, asOf);
+assert.equal(nativeRows.find(item => item.id === 'native').target.kind, 'new', 'archiving leaves the official schedule armed');
+sweep.stop();
+next.stop();
+console.log('PASS next-day archive timezone, opt-out, busy retry, pin, active target, ownership and restart');

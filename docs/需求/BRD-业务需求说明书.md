@@ -4,7 +4,7 @@
 
 - 文档性质：规格（现行需求与实现边界的单一事实源）
 - 对应版本：**v0.10.6**
-- 部署：**2026-10-27 已装生产**（`~/.dsh-dev/profiles/web`；`dsh-dev-web` 17:22:50 重启，本体只绑
+- 部署：**2026-10-27 已装生产**（`~/.dsh/profiles/web`；`dsh-web` 17:22:50 重启，本体只绑
   `127.0.0.1:3082`，公网经 Cloudflare Tunnel）；官方 `ui-schedule` 已在 profile patch 中 `disabled: true`（只禁客户端 UI，host `schedule` 照跑）
 - 状态：有效（现行需求见 §6–§7；§1–§3 为 0.7.x 形态的历史规格原文，仅作过程留痕；
   历史 0.8.x / 0.9.x 段落保留为历史记录；版本细节见 `CHANGELOG.md`，事故复盘见 `docs/管理/RMP-风险管理.md`）
@@ -51,7 +51,7 @@
   列出全部任务，支持 放大查看 / 打开会话 / 撤回 / 编辑内容 / 立即发。
 
 > 注（2026-10-13）：Vision Router（上游 `dsh-vision-router`，settings 段 order 12）**当前未装在本机
-> web profile**（`~/.dsh-dev/profiles/web/package.json` 无此依赖），"在其右边"只是 order 11 的原始设计参照；
+> web profile**（`~/.dsh/profiles/web/package.json` 无此依赖），"在其右边"只是 order 11 的原始设计参照；
 > order 11 本身仍是本插件的实际注册值（`src/client/entry.ts`）。
 - **输入区 dock**：`conversation.input.dock`（`order: 30`，与原生 QueueDock 同插槽），
   在输入区上方展示当前会话的 pending 任务：`⏰ HH:MM:SS 发送 · 剩余时间 · 内容预览`；无 pending 不渲染。
@@ -147,7 +147,7 @@
 
 ## 4. 协作约定（务必遵守）
 
-- **重启 dsh 前必须先征得用户同意**（`systemctl --user restart dsh-dev-web` 不擅自执行）。
+- **重启 dsh 前必须先征得用户同意**（`systemctl --user restart dsh-web` 不擅自执行）。
 - 同版本号重新打包后，安装必须 `plugin rm` + `plugin add`；更稳的做法是每次升版本号。
 - host 端凡 `ctx.xxx` 取用的服务，必须声明 `export const inject = [...]`。
 

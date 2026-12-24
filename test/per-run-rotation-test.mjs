@@ -124,10 +124,13 @@ function createHost() {
     },
     workspaceRegistry: {
       archivedSessionIds: [],
-      list() { return [{ id: "ws-1", path: "/tmp/ws-1", sessionIds: [...attached] }]; },
+      environments: { mainDirectory: () => "/tmp/ws-1" },
+      list() { return [{ id: "ws-1", defaultEnvironmentId: "env-1", sessionIds: [...attached] }]; },
       get(id) {
         if (id !== "ws-1") return undefined;
         return {
+          id: "ws-1",
+          defaultEnvironmentId: "env-1",
           async attachSession(sessionId) { attached.add(sessionId); workspaceCalls.push({ op: "attach", sessionId }); },
           async detachSession(sessionId) { attached.delete(sessionId); workspaceCalls.push({ op: "detach", sessionId }); },
         };

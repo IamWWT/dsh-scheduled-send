@@ -9,7 +9,7 @@
 
 ## 2026-09-10 装包后 3082 崩溃循环（两连击）
 
-现象：装完插件后 `dsh-dev-web.service` 反复 `exit 1` 自动重启；
+现象：装完插件后 `dsh-web.service` 反复 `exit 1` 自动重启；
 `pnpm dsh plugin --profile web list` 也长时间卡死（Ctrl+C 才退出）。
 
 ### 第一层：pnpm 锁定的旧 tgz（`Cannot find module .../lib/index.js`）
@@ -27,10 +27,10 @@
 
 ```bash
 # 在 deepseek-harness/ 目录下（dsh-dev 是 pnpm 包装）
-DSH_HOME=~/.dsh-dev pnpm dsh plugin --profile web rm dsh-scheduled-send
-DSH_HOME=~/.dsh-dev pnpm dsh plugin --profile web add \
+DSH_HOME=~/.dsh pnpm dsh plugin --profile web rm dsh-scheduled-send
+DSH_HOME=~/.dsh pnpm dsh plugin --profile web add \
   /abs/path/dsh-scheduled-send/dsh-scheduled-send-0.1.0.tgz
-systemctl --user restart dsh-dev-web
+systemctl --user restart dsh-web
 ```
 
 **预防**：
@@ -67,8 +67,8 @@ export const inject = ["webServer"];   // webServer 由 @deepseek-ai/dsh-host-we
 |---|---|
 | 启动崩 `Cannot find module .../lib/index.js` | 旧 tgz 缓存：`plugin rm` + `plugin add`（见上） |
 | 启动崩 `cannot get property "webServer" without inject` | `src/index.ts` 补 `export const inject = ["webServer"]`，重建重装 |
-| 服务崩溃循环 | `journalctl --user -u dsh-dev-web --no-pager \| grep -iE 'error'` 看真实报错 |
-| 临时停掉免打扰 | `systemctl --user stop dsh-dev-web` |
+| 服务崩溃循环 | `journalctl --user -u dsh-web --no-pager \| grep -iE 'error'` 看真实报错 |
+| 临时停掉免打扰 | `systemctl --user stop dsh-web` |
 
 ## 2026-09-10 v0.2.0 需求迭代（入口位置 + 时间选择 + 撤回/编辑）
 
@@ -227,7 +227,7 @@ systemd 反复重启 → 死循环。
 **判断 API 是否"装对"的速查**：
 
 ```bash
-ls -la ~/.dsh-dev/profiles/web/node_modules/dsh-scheduled-send   # 应为含 lib/ 的目录（tgz 安装）
+ls -la ~/.dsh/profiles/web/node_modules/dsh-scheduled-send   # 应为含 lib/ 的目录（tgz 安装）
 node scripts/verify-installed.mjs                                  # 就地验证，ERROR 即拦
 ```
 

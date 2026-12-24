@@ -21,6 +21,7 @@ interface DeliveryReceiptLike {
   scheduledAt: string;
   deliveredAt: string;
   messageId: unknown;
+  targetSessionId?: SessionId;
 }
 
 interface ScheduleRecordLike {
@@ -38,7 +39,11 @@ interface ScheduleRecordLike {
 interface ScheduleTargetLike {
   kind: "session" | "new_once" | "new";
   sessionId?: SessionId;
-  create?: { cwd?: string; agentPreset?: string };
+  /**
+   * 0.4.0：`workspaceId`（会话归该工作区）与 `cwd`（不属于任何工作区）二选一。
+   * `cwd` 只在读旧行（升级前写下的目录目标）时出现。
+   */
+  create?: { workspaceId?: string; cwd?: string; agentPreset?: string };
 }
 
 interface ScheduleCatalogEntryLike extends ScheduleRecordLike {
@@ -143,6 +148,7 @@ interface ScheduleServiceLike {
   edit(request: ScheduleEditRequestLike, actorSessionId?: SessionId, signal?: AbortSignal): Promise<ScheduleEditResultLike>;
   deleteInactive(): Promise<ScheduleDeleteInactiveResultLike>;
   history(request: ScheduleDeliveryHistoryRequestLike): Promise<ScheduleDeliveryHistoryResultLike>;
+  run?(request: { id: string }): Promise<ScheduleCatalogEntryLike | { code: string }>;
 }
 
 interface SessionControllerLike {
@@ -161,18 +167,29 @@ interface HostSessionLike {
   header?: { title?: string; cwd?: string };
 }
 
-/** 工作区实体里本插件用到的那两个成员（`@deepseek-ai/dsh-workspace` 公开面）。 */
+/**
+ * 工作区实体里本插件用到的成员（`@deepseek-ai/dsh-workspace` 公开面）。
+ * 0.4.0 起实体不再带 `path`：目录归实体拥有的 environment（`defaultEnvironmentId`），
+ * 要用 `registry.environments.mainDirectory(id)` 才拿得到主目录。
+ */
 interface WorkspaceEntityLike {
+  readonly id: WorkspaceId;
+  readonly defaultEnvironmentId: string;
+  readonly sessionIds: readonly string[];
   attachSession(sessionId: SessionId): Promise<void>;
   detachSession(sessionId: SessionId): Promise<void>;
 }
 
 interface BridgeCtx {
   workspaceRegistry?: {
-    list(): Array<{id: string; path: string; sessionIds: readonly string[]}>;
+    list(): WorkspaceEntityLike[];
     get?: (id: WorkspaceId) => WorkspaceEntityLike | undefined;
     create?: (path: string) => Promise<{ id: string }>;
+    /** 环境读面：主目录按 environment id 取（0.4.0 的目录唯一来源）。 */
+    environments?: { mainDirectory(id: string): string };
     readonly archivedSessionIds: readonly string[];
+    readonly pinnedSessionIds?: readonly string[];
+    archiveSession?(sessionId: SessionId): Promise<void>;
   };
   schedule: ScheduleServiceLike;
   sessionController: SessionControllerLike;
@@ -230,6 +247,8 @@ export class ScheduleBridge {
   private readonly disposers: Array<() => void> = [];
   private refreshChain: Promise<void> = Promise.resolve();
   private stopped = false;
+  private archiveTimer: ReturnType<typeof setInterval> | undefined;
+  private archiving = false;
   /** per-run 轮转的重入闸门（同一任务同时只允许一个轮转）。 */
   private readonly rotating = new Set<string>();
   /**
@@ -284,11 +303,14 @@ export class ScheduleBridge {
     } catch {
       // 事件名在旧宿主不存在时不影响主流程（列表仍会轮询刷新）。
     }
-    void this.refresh().catch(()=>{});
+    void this.refresh().then(() => this.archiveCompletedRuns()).catch(()=>{});
+    this.archiveTimer ??= setInterval(() => { void this.archiveCompletedRuns(); }, 60_000);
+    this.archiveTimer.unref?.();
   }
 
   stop(): void {
     this.stopped = true;
+    clearInterval(this.archiveTimer);
     for (const off of this.disposers.splice(0)) {
       try { off(); } catch { /* 卸载阶段忽略 */ }
     }
@@ -335,6 +357,7 @@ export class ScheduleBridge {
     this.protectionWarnings=[];
     for(const task of Object.values(this.protection.data.recurring)) {
       if(idsBefore.has(task.id))continue;
+      if(task.nativeNewSession){this.protection.forget(task.id);continue;}
       if(task.endsAt!==undefined && task.endsAt<=Date.now()){this.protection.forget(task.id);continue;}
       if(!archived.has(task.sessionId)){this.protection.forget(task.id);continue;}
       try {
@@ -426,19 +449,28 @@ export class ScheduleBridge {
     const endsAt = normalizeEndsAt(input.endsAt, input.frequency);
     // 会话模式在创建时归一一次（单次任务固定 fixed；builtin 采集类默认 per-run）。
     const sessionMode = sessionModeFor(input);
+    const useNativeTarget = input.nativeNewSession === true && recurring(input);
+    const nativeWorkspace = useNativeTarget
+      ? this.ctx.workspaceRegistry?.list().find(row => row.id === input.workspaceId)
+      : undefined;
+    if (useNativeTarget && nativeWorkspace === undefined) throw new Error("无法确定新会话任务的工作区");
     const pending=moveFrom?this.protection.data.moves[moveFrom]:undefined;
     const reuse=pending && !this.ctx.workspaceRegistry?.archivedSessionIds.includes(pending);
-    const target = reuse?{sessionId:pending,workspaceId:input.workspaceId,sessionTitle:title}:await this.resolveTarget(input);
-    if(moveFrom){this.protection.data.moves[moveFrom]=target.sessionId;this.protection.save();}
-    if (input.model !== undefined) await this.applyModel(target.sessionId, input.model);
+    const target = nativeWorkspace !== undefined ? { sessionId: "", workspaceId: nativeWorkspace.id, sessionTitle: undefined } : reuse?{sessionId:pending,workspaceId:input.workspaceId,sessionTitle:title}:await this.resolveTarget(input);
+    if(moveFrom && !useNativeTarget){this.protection.data.moves[moveFrom]=target.sessionId;this.protection.save();}
+    if (input.model !== undefined && !useNativeTarget) await this.applyModel(target.sessionId, input.model);
     // A recovery may have committed its official row just before a crash.
     // The persisted dedicated target makes retry adoption unambiguous.
-    const committed=moveFrom?((await this.ctx.schedule.catalog()).map(normalizeEntry)).find(x=>x.sessionId===target.sessionId && x.title===title && x.prompt===prompt):undefined;
+    const committed=moveFrom&&!useNativeTarget?((await this.ctx.schedule.catalog()).map(normalizeEntry)).find(x=>x.sessionId===target.sessionId && x.title===title && x.prompt===prompt):undefined;
     const record = committed??normalizeEntry(await this.ctx.schedule.create({
       title,
       prompt,
       timing: toTiming(input.frequency),
-      target: { kind: "session", sessionId: target.sessionId },
+      // 0.4.0：new 目标按 workspaceId 建会话（目录由工作区的 environment 决定），
+      // 不再传 cwd——cwd 建出的会话不属于任何工作区，退席/挂回与归档都会失配。
+      target: nativeWorkspace === undefined ? { kind: "session", sessionId: target.sessionId } : {
+        kind: "new", create: { workspaceId: nativeWorkspace.id, ...(input.agentPreset ? { agentPreset: input.agentPreset } : {}) },
+      },
     }));
     this.meta.set(record.id, {
       notify: input.notify !== false,
@@ -452,7 +484,9 @@ export class ScheduleBridge {
       ...(input.agentPreset === undefined || input.agentPreset === "" ? {} : { agentPreset: input.agentPreset }),
       ...(input.model === undefined ? {} : { model: input.model }),
       ...(input.builtin === true ? { builtin: true } : {}),
-      sessionMode,
+      sessionMode: useNativeTarget ? "per-run" : sessionMode,
+      archiveNextDay: input.archiveNextDay !== false,
+      ...(input.sessionId === undefined && !useNativeTarget ? { dedicatedTarget: true as const } : {}),
     });
     return {
       ...record,
@@ -477,17 +511,26 @@ export class ScheduleBridge {
     if (publishing && (!baseline || currentMeta.builtin !== true || !prompt)) {
       throw new Error("只有已登记基线的预置任务可发布新版默认提示词。");
     }
+    const nativeTarget = entry.target?.kind === "new" ? entry.target : undefined;
+    const nextFrequency = input.frequency ?? frequencyOf(entry);
+    if (input.sessionMode === "per-run" && !recurring({ frequency: nextFrequency })) {
+      throw new Error("单次任务不支持「每次执行新建会话」");
+    }
+    const keepNative = nativeTarget !== undefined && input.sessionMode !== "fixed" && recurring({ frequency: nextFrequency });
+    let requestedWorkspace: { id: string; path: string } | undefined;
     let replacement: Awaited<ReturnType<ScheduleBridge["resolveTarget"]>> | undefined;
     if (input.workspacePath !== undefined) {
-      if (input.publishPresetConfiguration !== true || !isAbsolute(input.workspacePath)) {
-        throw new Error("仅发布预置配置时可指定绝对工作区路径。");
+      if (!isAbsolute(input.workspacePath)) {
+        throw new Error("工作区路径必须是绝对路径。");
       }
       const cwd = await realpath(input.workspacePath);
       const registry = this.ctx.workspaceRegistry;
       if (!registry?.create || !(await stat(cwd)).isDirectory()) throw new Error("预置任务工作目录无法登记。");
-      const workspace = registry.list().find(row => row.path === cwd) ?? await registry.create(cwd);
+      // 实体不再带 path：按默认环境的主目录比对（同一目录可有多个工作区，取注册顺序第一个）。
+      const workspace = registry.list().find(row => this.workspacePathOf(row) === cwd) ?? await registry.create(cwd);
+      requestedWorkspace = { id: workspace.id, path: cwd };
       const currentCwd = this.ctx.sessions?.get?.(entry.sessionId)?.header?.cwd;
-      if (this.workspaceFor(this.toView(entry)) !== workspace.id || (currentCwd !== undefined && currentCwd !== cwd)) {
+      if (nativeTarget === undefined && (this.workspaceFor(this.toView(entry)) !== workspace.id || (currentCwd !== undefined && currentCwd !== cwd))) {
         replacement = await this.resolveTarget({
           title: title ?? entry.title, prompt: prompt ?? entry.prompt,
           frequency: frequencyOf(entry), workspaceId: workspace.id,
@@ -497,12 +540,41 @@ export class ScheduleBridge {
         if (model) await this.applyModel(replacement.sessionId, model);
       }
     }
+    if (nativeTarget !== undefined && !keepNative) {
+      const workspaceId = requestedWorkspace?.id ?? this.workspaceFor(this.toView(entry));
+      if (workspaceId === undefined) throw new Error("切换到固定会话需要选择工作区");
+      replacement = await this.resolveTarget({
+        title: title ?? entry.title, prompt: prompt ?? entry.prompt, frequency: nextFrequency, workspaceId,
+        agentPreset: input.agentPreset === undefined ? (nativeTarget.create?.agentPreset ?? currentMeta.agentPreset) : input.agentPreset ?? undefined,
+        sessionMode: "fixed",
+      });
+      const model = input.model === undefined ? currentMeta.model : input.model;
+      if (model) await this.applyModel(replacement.sessionId, model);
+    }
+    const preset = input.agentPreset === undefined ? nativeTarget?.create?.agentPreset : input.agentPreset ?? undefined;
+    // 目标身份按「归属」比对：优先 workspaceId；旧行只有 cwd（目录目标）时退回 cwd。
+    const wantedWorkspaceId = requestedWorkspace?.id ?? (input.workspacePath === undefined ? nativeTarget?.create?.workspaceId : undefined);
+    const nativeCwd = nativeTarget?.create?.cwd;
+    const cwdChanged = wantedWorkspaceId !== undefined
+      ? wantedWorkspaceId !== nativeTarget?.create?.workspaceId
+      : nativeCwd !== undefined && requestedWorkspace !== undefined && requestedWorkspace.path !== nativeCwd;
+    const changedNativeTarget: ScheduleTargetLike | undefined =
+      keepNative && (cwdChanged || preset !== nativeTarget?.create?.agentPreset)
+        ? {
+          kind: "new",
+          create: {
+            ...(wantedWorkspaceId !== undefined ? { workspaceId: wantedWorkspaceId } : nativeCwd !== undefined ? { cwd: nativeCwd } : {}),
+            ...(preset ? { agentPreset: preset } : {}),
+          },
+        }
+        : undefined;
     const change = input.frequency === undefined
       ? undefined
       : toTimingChange(input.frequency);
-    if (title !== undefined || prompt !== undefined || change !== undefined || replacement !== undefined) {
+    if (title !== undefined || prompt !== undefined || change !== undefined || replacement !== undefined || changedNativeTarget !== undefined) {
       const patch: { title?: string; prompt?: string; timing?: ScheduleTimingLike; target?: ScheduleTargetLike } = {
         ...(replacement ? { target: { kind: "session" as const, sessionId: replacement.sessionId } } : {}),
+        ...(changedNativeTarget === undefined ? {} : { target: changedNativeTarget }),
         ...(title === undefined ? {} : { title }),
         ...(prompt === undefined ? {} : { prompt }),
         ...(change === undefined ? {} : { timing: change }),
@@ -518,10 +590,12 @@ export class ScheduleBridge {
       }
     }
     if (input.endsAt !== undefined) {
-      currentMeta.endsAt = input.endsAt === null ? undefined : normalizeEndsAt(input.endsAt, frequencyOf(entry));
+      currentMeta.endsAt = input.endsAt === null ? undefined : normalizeEndsAt(input.endsAt, nextFrequency);
       if (input.endsAt === null) delete currentMeta.endsAt;
     }
     if (input.notify !== undefined) currentMeta.notify = input.notify;
+    if (typeof input.archiveNextDay === "boolean") currentMeta.archiveNextDay = input.archiveNextDay;
+    if (requestedWorkspace !== undefined) currentMeta.workspaceId = requestedWorkspace.id;
     if (input.agentPreset !== undefined) {
       if (input.agentPreset === null || input.agentPreset.trim() === "") delete currentMeta.agentPreset;
       else currentMeta.agentPreset = input.agentPreset.trim();
@@ -533,18 +607,17 @@ export class ScheduleBridge {
     if (input.sessionMode !== undefined) {
       const mode: SessionMode = input.sessionMode;
       if (mode === "per-run") {
-        // 单次任务没有「下一次执行」，轮转无意义：报错而不是静默降级。
-        if (!isRecurringRecord(entry)) throw new Error("单次任务不支持「每次执行新建会话」");
         currentMeta.sessionMode = "per-run";
       } else currentMeta.sessionMode = "fixed";
       // 改模式本身不触发轮转：per-run 从下一次投递之后开始换会话，fixed 立即停在当前会话。
       delete currentMeta.rotateError;
     }
     if (replacement) {
+      currentMeta.dedicatedTarget = true;
       currentMeta.workspaceId = replacement.workspaceId;
       currentMeta.sessionTitle = replacement.sessionTitle;
     }
-    if (input.model !== undefined) {
+    if (input.model !== undefined && !keepNative) {
       if (input.model === null) delete currentMeta.model;
       else {
         if (!replacement) await this.applyModel(entry.sessionId as SessionId, input.model);
@@ -670,8 +743,22 @@ export class ScheduleBridge {
     return rows.find(x=>x.sessionIds.includes(task.sessionId))?.id;
   }
 
+  /** 工作区主目录（0.4.0：实体不存路径，目录在它的默认环境里）。取不到返回 undefined。 */
+  private workspacePathOf(row: WorkspaceEntityLike): string | undefined {
+    try {
+      return this.ctx.workspaceRegistry?.environments?.mainDirectory(row.defaultEnvironmentId);
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** 由目录反查工作区 id：先比默认环境主目录，旧行（只有 cwd 的目录目标）也走这条。 */
+  private workspaceIdOfDirectory(path: string): string | undefined {
+    return this.ctx.workspaceRegistry?.list().find(row => this.workspacePathOf(row) === path)?.id;
+  }
+
   private requestOf(task: TaskView, workspaceId?:string): TaskCreateRequest {
-    return {title:task.title,prompt:task.prompt,frequency:task.frequency,...(workspaceId?{workspaceId}:{}),notify:task.notify,...(task.endsAt!==undefined?{endsAt:task.endsAt}:{}),...(task.agentPreset?{agentPreset:task.agentPreset}:{}),...(task.model?{model:task.model}:{}),...(task.builtin?{builtin:true}:{}),sessionMode:task.sessionMode??'fixed'};
+    return {title:task.title,prompt:task.prompt,frequency:task.frequency,...(workspaceId?{workspaceId}:{}),notify:task.notify,...(task.endsAt!==undefined?{endsAt:task.endsAt}:{}),...(task.agentPreset?{agentPreset:task.agentPreset}:{}),...(task.model?{model:task.model}:{}),...(task.builtin?{builtin:true}:{}),sessionMode:task.sessionMode??'fixed',archiveNextDay:task.archiveNextDay,...(task.nativeNewSession?{nativeNewSession:true as const}:{})};
   }
 
   async deleteInactive(): Promise<number> {
@@ -685,6 +772,15 @@ export class ScheduleBridge {
     const entry = await this.findEntry(id);
     if (entry === undefined) throw new Error(`任务 ${id} 不存在`);
     if (entry.status !== "active") throw new Error("已结束的任务不可执行");
+    if (entry.target?.kind === "new") {
+      if (this.ctx.schedule.run === undefined) throw new Error("宿主未提供官方立即执行");
+      const result = await this.ctx.schedule.run({ id: entry.id });
+      if (typeof result.code === "string") {
+        throw new Error(result.code === "schedule_execution_pending" ? "任务仍在执行或处于投递冷却期" : result.code);
+      }
+      await this.refresh();
+      return;
+    }
     const meta = this.meta.ensure(entry.id, { title: entry.title });
     if (meta.taskKey === undefined || meta.taskKey === "") {
       meta.taskKey = newTaskKey();
@@ -706,6 +802,7 @@ export class ScheduleBridge {
       ...(meta.sessionTitle === undefined ? {} : { sessionTitle: meta.sessionTitle }),
       messageId: `manual:${requestId}`,
       reason: "manual-run",
+      ...(meta.sessionMode === "per-run" && meta.dedicatedTarget === true && isRecurringRecord(entry) ? { dedicatedSession: true as const } : {}),
     };
     const rotate = this.meta.get(entry.id)?.sessionMode === "per-run" && isRecurringRecord(entry);
     // 先加锁再投递：投递失败也不会留下可重入窗口。
@@ -937,7 +1034,7 @@ export class ScheduleBridge {
       if (entry.status !== "active") continue;
       // 一次性任务投递后即 inactive，没有「下一次」，不轮转。
       if (!isRecurringRecord(entry)) continue;
-      if (this.meta.get(entry.id)?.sessionMode !== "per-run") continue;
+      if (entry.target?.kind === "new" || this.meta.get(entry.id)?.sessionMode !== "per-run") continue;
       const taskKey = this.meta.get(entry.id)?.taskKey;
       if (taskKey !== undefined && (this.manualRunning.has(taskKey) || this.manualRotating.has(taskKey))) continue;
       const delivery = entry.lastDelivery;
@@ -1091,11 +1188,13 @@ export class ScheduleBridge {
       taskKey: prev.taskKey ?? newTaskKey(),
       ...(prev.workspaceId === undefined ? {} : { workspaceId: prev.workspaceId }),
       ...(prev.endsAt === undefined ? {} : { endsAt: prev.endsAt }),
+      ...(prev.archiveNextDay === undefined ? {} : { archiveNextDay: prev.archiveNextDay }),
       ...(prev.agentPreset === undefined ? {} : { agentPreset: prev.agentPreset }),
       ...(prev.model === undefined ? {} : { model: prev.model }),
       ...(prev.builtin === true ? { builtin: true } : {}),
       ...(prev.lastExecution === undefined ? {} : { lastExecution: prev.lastExecution }),
       sessionMode: "per-run",
+      dedicatedTarget: true,
       lastRunAt: Date.now(),
       runSessionIds: this.nextRunSessionIds(prev.runSessionIds, patch.lastRunSessionId),
       ...patch,
@@ -1123,17 +1222,21 @@ export class ScheduleBridge {
       const meta = this.meta.ensure(entry.id, { title: entry.title });
       if (meta.taskKey === undefined || meta.taskKey === "") meta.taskKey = newTaskKey();
       const deliveredAt = Date.parse(delivery.deliveredAt);
+      const sessionId = delivery.targetSessionId ?? entry.sessionId;
+      if (sessionId === "") continue;
       const record: RunHistoryEntry = {
         at: Number.isFinite(deliveredAt) ? deliveredAt : Date.now(),
-        sessionId: String(entry.sessionId),
-        ...(meta.sessionTitle === undefined ? {} : { sessionTitle: meta.sessionTitle }),
+        sessionId,
+        ...(entry.target?.kind === "new" || meta.sessionTitle === undefined ? {} : { sessionTitle: meta.sessionTitle }),
         messageId,
         reason: "scheduled",
+        ...(isRecurringRecord(entry) && (entry.target?.kind === "new" || (meta.sessionMode === "per-run" && meta.dedicatedTarget === true))
+          ? { dedicatedSession: true as const } : {}),
       };
       const taskKey = meta.taskKey;
       const appended = this.appendRunSafe(`记录「${entry.title}」的投递历史`, taskKey, record);
       // 执行结果早于投递记录落地（模型快速失败）→ 现在补吸附。
-      if (appended) this.drainOrphanExecution(taskKey, String(entry.sessionId), record.at);
+      if (appended) this.drainOrphanExecution(taskKey, sessionId, record.at);
     }
   }
 
@@ -1263,33 +1366,80 @@ export class ScheduleBridge {
   private toView(entry: ScheduleCatalogEntryLike): TaskView {
     const meta = this.meta.ensure(entry.id, { title: entry.title });
     const history = this.meta.historyOf(meta.taskKey);
+    const native = entry.target?.kind === "new" ? entry.target : undefined;
+    const nativeCwd = native?.create?.cwd;
+    // 0.4.0 的 new 目标直接带 workspaceId；升级前的旧行只有 cwd，按默认环境主目录反查。
+    const workspaceId = native === undefined
+      ? meta.workspaceId
+      : native.create?.workspaceId ?? (nativeCwd === undefined ? undefined : this.workspaceIdOfDirectory(nativeCwd));
+    const preset = native === undefined ? meta.agentPreset : native.create?.agentPreset;
+    const lastRun = native === undefined ? meta.lastRunSessionId : entry.lastDelivery?.targetSessionId;
+    const lastRunAt = native === undefined ? meta.lastRunAt : Date.parse(entry.lastDelivery?.deliveredAt ?? "");
     return {
       id: entry.id,
       title: entry.title,
       prompt: entry.prompt,
       sessionId: String(entry.sessionId),
-      ...(meta.sessionTitle === undefined ? {} : { sessionTitle: meta.sessionTitle }),
-      ...(meta.workspaceId === undefined ? {} : { workspaceId: meta.workspaceId }),
+      ...(native !== undefined || meta.sessionTitle === undefined ? {} : { sessionTitle: meta.sessionTitle }),
+      ...(workspaceId === undefined ? {} : { workspaceId }),
       frequency: frequencyOf(entry),
       scheduledAt: entry.scheduledAt,
       status: entry.status,
       ...(meta.endsAt === undefined ? {} : { endsAt: meta.endsAt }),
       notify: meta.notify,
-      ...(meta.agentPreset === undefined ? {} : { agentPreset: meta.agentPreset }),
-      ...(meta.model === undefined ? {} : { model: meta.model }),
+      ...(preset === undefined ? {} : { agentPreset: preset }),
+      ...(native !== undefined || meta.model === undefined ? {} : { model: meta.model }),
       ...(meta.builtin === true ? { builtin: true } : {}),
       createdAt: meta.createdAt,
-      sessionMode: meta.sessionMode === "per-run" ? "per-run" : "fixed",
-      ...(meta.lastRunSessionId === undefined ? {} : { lastRunSessionId: meta.lastRunSessionId }),
-      ...(meta.lastRunSessionTitle === undefined ? {} : { lastRunSessionTitle: meta.lastRunSessionTitle }),
-      ...(meta.lastRunAt === undefined ? {} : { lastRunAt: meta.lastRunAt }),
-      ...(meta.rotateError === undefined ? {} : { rotateError: meta.rotateError }),
+      sessionMode: native !== undefined || (isRecurringRecord(entry) && meta.sessionMode === "per-run") ? "per-run" : "fixed",
+      ...(native === undefined ? {} : { nativeNewSession: true as const }),
+      archiveNextDay: meta.archiveNextDay !== false,
+      ...(lastRun === undefined ? {} : { lastRunSessionId: lastRun }),
+      ...(native !== undefined || meta.lastRunSessionTitle === undefined ? {} : { lastRunSessionTitle: meta.lastRunSessionTitle }),
+      ...(lastRunAt === undefined || !Number.isFinite(lastRunAt) ? {} : { lastRunAt }),
+      ...(native !== undefined || meta.rotateError === undefined ? {} : { rotateError: meta.rotateError }),
       ...(entry.lastDelivery === undefined ? {} : { lastDelivery: receiptOf(entry.lastDelivery) }),
       ...(meta.lastExecution === undefined ? {} : { lastExecution: meta.lastExecution }),
       ...(meta.taskKey === undefined ? {} : { taskKey: meta.taskKey }),
       runCount: history.entries.length,
       ...(history.dropped > 0 ? { historyTruncated: true } : {}),
     };
+  }
+
+  /** Sweep only successful, dedicated runs whose task's next calendar day has begun. */
+  private async archiveCompletedRuns(now = Date.now()): Promise<void> {
+    const registry = this.ctx.workspaceRegistry;
+    if (this.stopped || this.archiving || registry?.archiveSession === undefined) return;
+    this.archiving = true;
+    try {
+      const entries = (await this.ctx.schedule.catalog()).map(normalizeEntry);
+      const targeted = new Set(entries.filter(entry => entry.status === "active").map(entry => entry.sessionId));
+      for (const entry of entries) {
+        if (this.stopped) break;
+        const meta = this.meta.get(entry.id);
+        const taskKey = meta?.taskKey;
+        if (taskKey === undefined || meta?.archiveNextDay === false || !isRecurringRecord(entry)) continue;
+        const frequency = frequencyOf(entry);
+        const timeZone = "timeZone" in frequency ? frequency.timeZone : undefined;
+        const date = new Intl.DateTimeFormat("en-CA", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" });
+        const today = date.format(now);
+        for (const row of this.meta.historyOf(taskKey).entries) {
+          if (this.stopped || this.meta.get(entry.id)?.archiveNextDay === false) break;
+          if (row.dedicatedSession !== true || row.archivedAt !== undefined || row.execution?.status !== "success" || targeted.has(row.sessionId)) continue;
+          if (row.execution.at >= now || date.format(row.execution.at) === today || registry.pinnedSessionIds?.includes(row.sessionId)) continue;
+          try {
+            if (!registry.archivedSessionIds.includes(row.sessionId)) await registry.archiveSession(row.sessionId);
+            this.meta.markArchived(taskKey, row.messageId, now);
+          } catch (error) {
+            this.ctx.logger?.warn?.(`[dsh-scheduled-send] 暂未归档已完成的任务会话：${String(error)}`);
+          }
+        }
+      }
+    } catch (error) {
+      this.ctx.logger?.warn?.(`[dsh-scheduled-send] 检查待归档任务失败：${String(error)}`);
+    } finally {
+      this.archiving = false;
+    }
   }
 
   /** 截止时间只对重复任务生效；到期后删除官方任务（官方没有 pause/end 字段）。 */

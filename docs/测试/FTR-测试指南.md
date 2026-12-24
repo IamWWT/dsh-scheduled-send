@@ -4,7 +4,7 @@
 
 - 文档性质：操作手册（分层测试与验收操作指南）
 - 对应版本：**v0.10.9**
-- 部署：**生产未装 0.10.8/0.10.9**（`~/.dsh-dev/profiles/web` 已装 0.10.7，**未重启**，3082 仍跑 0.10.6 模块图）；
+- 部署：**生产未装 0.10.8/0.10.9**（`~/.dsh/profiles/web` 已装 0.10.7，**未重启**，3082 仍跑 0.10.6 模块图）；
   官方 `ui-schedule` 已在 profile patch 中 `disabled: true`——验收须断言页面「无自动化任务、有定时任务」
   （host `schedule` 服务不受影响）
 - 状态：有效（测试面对象 = `ScheduleBridge`（官方 schedule 服务控制面）+ `/tasks` 路由契约；
@@ -13,7 +13,7 @@
 
 > 测试分层：**单元测试（离线、纯 Node，mock 官方服务）→ 产物门禁（构建时）→ 隔离实例真实加载
 > （Playwright，独立 home + 3084）→ 端到端 API（活实例，token 鉴权）→ 手工 UI 验收**。
-> 测试通过后再重启 dsh-dev-web（本插件约定：重启前征求用户同意）。
+> 测试通过后再重启 dsh-web（本插件约定：重启前征求用户同意）。
 
 ## 0. 命令速查
 
@@ -208,7 +208,7 @@ delete → 列表恢复。只操作临时任务、不调 run、不投递真实�
 - e2e 版本不匹配 → 服务加载旧 bundle：升版本重打 tgz、`plugin add`、重启、`pnpm verify:installed`。
 - 页面没有「定时任务」→ 看 profile 是否装了本包、`ui-schedule` 禁用是否误把 host `schedule` 条目也关了
   （health 503 = 宿主服务缺失）。
-- 列表有任务但徽章不动 → `session/event` 未达（观察者异常会 console.warn，`journalctl --user -u dsh-dev-web` 查）。
+- 列表有任务但徽章不动 → `session/event` 未达（观察者异常会 console.warn，`journalctl --user -u dsh-web` 查）。
 
 ## 6. 0.9.x 增量覆盖（2026-10-26）
 

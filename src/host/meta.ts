@@ -57,6 +57,8 @@ export interface TaskMeta {
   builtin?: boolean;
   /** 会话模式；缺省 = fixed（兼容 0.10.7 及更早的元数据）。 */
   sessionMode?: SessionMode;
+  archiveNextDay?: boolean;
+  dedicatedTarget?: true;
   /** per-run：上一次执行（已投递）所在会话，`sessionTitle` 则是下次目标会话的标题。 */
   lastRunSessionId?: string;
   lastRunSessionTitle?: string;
@@ -147,6 +149,8 @@ export class MetaStore {
           ...(isModelRef(v.model) ? { model: v.model } : {}),
           ...(v.builtin === true ? { builtin: true } : {}),
           ...(v.sessionMode === "per-run" ? { sessionMode: "per-run" as const } : v.sessionMode === "fixed" ? { sessionMode: "fixed" as const } : {}),
+          ...(v.dedicatedTarget === true ? { dedicatedTarget: true as const } : {}),
+          ...(typeof v.archiveNextDay === "boolean" ? { archiveNextDay: v.archiveNextDay } : {}),
           ...(typeof v.lastRunSessionId === "string" && v.lastRunSessionId !== "" ? { lastRunSessionId: v.lastRunSessionId } : {}),
           ...(typeof v.lastRunSessionTitle === "string" && v.lastRunSessionTitle !== "" ? { lastRunSessionTitle: v.lastRunSessionTitle } : {}),
           ...(typeof v.lastRunAt === "number" && Number.isFinite(v.lastRunAt) ? { lastRunAt: v.lastRunAt } : {}),
@@ -216,6 +220,8 @@ export class MetaStore {
       ...(defaults.model === undefined ? {} : { model: defaults.model }),
       ...(defaults.builtin !== true ? {} : { builtin: true }),
       ...(defaults.sessionMode === undefined ? {} : { sessionMode: defaults.sessionMode }),
+      ...(defaults.dedicatedTarget === true ? { dedicatedTarget: true as const } : {}),
+      ...(defaults.archiveNextDay === undefined ? {} : { archiveNextDay: defaults.archiveNextDay }),
       ...(defaults.lastRunSessionId === undefined ? {} : { lastRunSessionId: defaults.lastRunSessionId }),
       ...(defaults.lastRunSessionTitle === undefined ? {} : { lastRunSessionTitle: defaults.lastRunSessionTitle }),
       ...(defaults.lastRunAt === undefined ? {} : { lastRunAt: defaults.lastRunAt }),
@@ -309,6 +315,13 @@ export class MetaStore {
       return true;
     }
     return false;
+  }
+
+  markArchived(taskKey: string, messageId: string, at: number): void {
+    const row = this.data.histories?.[taskKey]?.entries.find(entry => entry.messageId === messageId);
+    if (row === undefined || row.archivedAt !== undefined) return;
+    row.archivedAt = at;
+    this.save();
   }
 
   /** 丢弃已经没有任何任务行的运行历史（任务被删除/清理已结束后）。 */

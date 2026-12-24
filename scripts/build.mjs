@@ -131,6 +131,11 @@ async function verifyArtifacts() {
   if (!clientSrc.includes("sidebar.panellist")) fail("lib/client.js 未注册 sidebar.panellist 插槽（左侧定时任务入口）");
   // 0.10.2 起不再注册 sidebar.brand.*（官方壳层 UI 移交 dsh-ui-shell）：回归门禁反向断言。
   if (clientSrc.includes("sidebar.brand.")) fail("lib/client.js 仍在注册 sidebar.brand.*（壳层 UI 应归 dsh-ui-shell）");
+  // 编辑已有任务必须能改工作区（0.10.22）：控件在编辑分支，且与新建分支区分开。
+  // esbuild 会把中文转成 \uXXXX（大写十六进制），断言前先解码，否则中文字面量永远匹配不到。
+  const clientText = clientSrc.replace(/\\u([0-9A-Fa-f]{4})/g, (_, h) => String.fromCharCode(parseInt(h, 16)));
+  if (!clientText.includes("dss-select-workspace")) fail("lib/client.js 缺任务工作区选择控件（编辑弹窗）");
+  if (!clientText.includes("任务工作区")) fail("lib/client.js 缺「任务工作区」字段标签");
   if (!clientSrc.includes('key: "scheduled-send"') && !clientSrc.includes("key:\"scheduled-send\"")) {
     fail("lib/client.js 未注册 main 页面 key=scheduled-send");
   }

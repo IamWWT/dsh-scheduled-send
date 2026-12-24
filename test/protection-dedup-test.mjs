@@ -59,7 +59,7 @@ const ctx = {
   sessionController: { create: async () => ({ sessionId: `sess-new-${++seq}` }), rename: async () => {}, prompt: async () => {} },
   sessions: { get: () => undefined },
   on: () => () => {},
-  workspaceRegistry: { archivedSessionIds: [], list: () => [{ id: "ws", path: "/tmp", sessionIds: [] }] },
+  workspaceRegistry: { archivedSessionIds: [], environments: { mainDirectory: () => "/tmp" }, list: () => [{ id: "ws", defaultEnvironmentId: "env-1", sessionIds: [] }] },
 };
 
 // ── 注入 10 条混合基线（模拟生产 08:52 恢复默认后）──────────────────────────

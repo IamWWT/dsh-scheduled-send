@@ -118,12 +118,16 @@ const workspaceCalls = [];
 const attached = new Set();
 const workspaceRegistry = {
   archivedSessionIds: [],
+  /** 0.4.0：实体不再带 path，主目录从默认环境取。 */
+  environments: { mainDirectory: () => "/tmp/ws-1" },
   list() {
-    return [{ id: "ws-1", path: "/tmp/ws-1", sessionIds: [...attached] }];
+    return [{ id: "ws-1", defaultEnvironmentId: "env-1", sessionIds: [...attached] }];
   },
   get(id) {
     if (id !== "ws-1") return undefined;
     return {
+      id: "ws-1",
+      defaultEnvironmentId: "env-1",
       async attachSession(sessionId) { attached.add(sessionId); workspaceCalls.push({ op: "attach", sessionId }); },
       async detachSession(sessionId) { attached.delete(sessionId); workspaceCalls.push({ op: "detach", sessionId }); },
     };
@@ -283,6 +287,18 @@ const legacyDelivered = await bridge.create({
   workspaceId: "ws-1",
   frequency: { kind: "cron", expression: "0 18 30 * *", timeZone: "Asia/Shanghai" },
 });
+// 0.4.0：new 目标按 workspaceId 建会话（宿主目录归工作区的 environment），不再传 cwd。
+const nativeTask = await bridge.create({
+  title: "原生新会话任务",
+  prompt: "z",
+  workspaceId: "ws-1",
+  nativeNewSession: true,
+  frequency: { kind: "every", seconds: 3600 },
+});
+const nativeEntry = schedule.entries.find(e => e.id === nativeTask.id);
+assert.deepEqual(nativeEntry.target, { kind: "new", create: { workspaceId: "ws-1" } },
+  "原生新会话目标必须带 workspaceId，不能退回 cwd");
+assert.equal(nativeTask.workspaceId, "ws-1", "原生任务的工作区由默认环境主目录反查");
 // 模拟宿主 bootstrap 把两者按 cwd 重新挂回工作区（重启后必然发生）
 attached.add(legacy.sessionId);
 attached.add(legacyDelivered.sessionId);

@@ -85,7 +85,7 @@ window.__ModuleLoader__?.load({
 
     return {
       name: "scheduled-send",
-      inject: ["slots", "timer", "sessions", "workspaces", "uiWorkspace", "remote.agentPresets", "remote.session"],
+      inject: ["slots", "timer", "sessions", "workspaces", "uiWorkspace", "remote.agentPresets", "remote.models"],
       apply(ctx: { get: (k: string) => unknown }) {
         const slots = ctx.get("slots") as Slots | undefined;
         if (!slots) return;
@@ -156,9 +156,11 @@ window.__ModuleLoader__?.load({
             .map(x => ({ id: String(x.id), name: String(x.name ?? x.id) }));
         };
         const fetchModels = async (): Promise<ModelOption[]> => {
-          const remote = ctx.get("remote.session") as { modelCatalog?: () => Promise<unknown> } | undefined;
-          if (remote?.modelCatalog === undefined) throw new Error("宿主未提供 session.modelCatalog 远端");
-          const catalog = unwrapRemote(await withTimeout(remote.modelCatalog(), 10000, "加载模型清单")) as
+          // 宿主远端是 `models.catalog`（`{ok,value:{groups:[{id,name,models:[{id,name}]}]}}`）；
+          // `remote.session` 从来没有 modelCatalog 方法（0.3.0 / 0.4.0 都核过），用它等于列表恒空。
+          const remote = ctx.get("remote.models") as { catalog?: () => Promise<unknown> } | undefined;
+          if (remote?.catalog === undefined) throw new Error("宿主未提供 models.catalog 远端");
+          const catalog = unwrapRemote(await withTimeout(remote.catalog(), 10000, "加载模型清单")) as
             { groups?: Array<{ id?: unknown; name?: unknown; models?: Array<{ id?: unknown; name?: unknown }> }> };
           const out: ModelOption[] = [];
           for (const g of catalog?.groups ?? []) {

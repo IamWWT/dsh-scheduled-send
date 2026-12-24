@@ -416,7 +416,8 @@ export function makeUI(React: unknown, _ctx: Ctx) {
     const [validity, setValidity] = useState(p.task?.endsAt === undefined ? "forever" : "until");
     const [endsDate, setEndsDate] = useState(p.task?.endsAt === undefined ? dateInput(Date.now() + 30 * 86400000) : dateInput(p.task.endsAt));
     const [endsTime, setEndsTime] = useState(p.task?.endsAt === undefined ? "23:59" : timeInput(p.task.endsAt));
-    const [workspaceId, setWorkspaceId] = useState<string>(p.workspaces[0]?.workspaceId ?? "");
+    const initialWorkspace = p.task?.workspaceId ?? p.workspaces[0]?.workspaceId ?? "";
+    const [workspaceId, setWorkspaceId] = useState<string>(initialWorkspace);
     const [notify, setNotify] = useState(p.task?.notify !== false);
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState<string | null>(null);
@@ -426,7 +427,8 @@ export function makeUI(React: unknown, _ctx: Ctx) {
     const [sessionId, setSessionId] = useState<string>(p.task?.sessionId ?? "");
     const [presetId, setPresetId] = useState<string>(p.task?.agentPreset ?? "");
     // 会话模式：per-run = 每次执行新建会话（周期任务才可选；单次任务恒为固定）。
-    const [sessionMode, setSessionMode] = useState<SessionMode>(p.task?.sessionMode ?? "fixed");
+    const [sessionMode, setSessionMode] = useState<SessionMode | undefined>(p.task?.sessionMode);
+    const [archiveNextDay, setArchiveNextDay] = useState(p.task?.archiveNextDay !== false);
     const [modelKey, setModelKey] = useState<string>(
       p.task?.model === undefined ? "" : `${p.task.model.provider}|${p.task.model.model}`,
     );
@@ -506,7 +508,7 @@ export function makeUI(React: unknown, _ctx: Ctx) {
         modelName: modelOpt.modelName,
       };
       // 单次任务只执行一次，轮转无意义：一律按固定会话提交（表单也已禁用开关并说明原因）。
-      const mode: SessionMode = frequency.kind === "once" || frequency.kind === "after" ? "fixed" : sessionMode;
+      const mode: SessionMode = frequency.kind === "once" || frequency.kind === "after" ? "fixed" : sessionMode ?? (targetMode === "new" ? "per-run" : "fixed");
       setBusy(true);
       try {
         if (editing) {
@@ -517,10 +519,12 @@ export function makeUI(React: unknown, _ctx: Ctx) {
               title: cleanTitle,
               prompt: cleanPrompt,
               frequency,
+              ...(editing && workspaceId !== "" ? { workspacePath: p.workspaces.find(w => w.workspaceId === workspaceId)?.path } : {}),
               endsAt: endsAt ?? null,
               notify,
               sessionMode: mode,
-              ...(model !== undefined || p.task?.model !== undefined ? { model: model ?? null } : {}),
+              archiveNextDay,
+              ...(nativeNextRun ? {} : model !== undefined || p.task?.model !== undefined ? { model: model ?? null } : {}),
               ...(presetId !== "" || p.task?.agentPreset !== undefined ? { agentPreset: presetId || null } : {}),
             }),
           });
@@ -537,8 +541,8 @@ export function makeUI(React: unknown, _ctx: Ctx) {
                 : { sessionId }),
               ...(endsAt === undefined ? {} : { endsAt }),
               ...(model === undefined ? {} : { model }),
-              // 未开启时不发字段：交给 Host 的缺省判定（builtin 采集类任务默认 per-run）。
-              ...(mode === "per-run" ? { sessionMode: mode } : {}),
+              sessionMode: mode,
+              archiveNextDay,
               notify,
             }),
           });
@@ -555,7 +559,8 @@ export function makeUI(React: unknown, _ctx: Ctx) {
 
     const sessionRows = p.getSessions?.() ?? [];
     const recurringForm = kind !== "once";
-    const modeChecked = recurringForm && sessionMode === "per-run";
+    const modeChecked = recurringForm && (sessionMode ?? (targetMode === "new" ? "per-run" : "fixed")) === "per-run";
+    const nativeNextRun = p.task?.nativeNewSession === true && modeChecked;
     const modelSelect = h("select", { className: "dss-sel dss-select-model", value: modelKey, onChange: (e: { target: { value: string } }) => setModelKey(e.target.value) },
       h("option", { value: "" }, "不指定（跟随会话现状 / 全局默认）"),
       models.list.map(m => h("option", { key: `${m.provider}|${m.model}`, value: `${m.provider}|${m.model}` }, `${m.providerName} · ${m.modelName}`)));
@@ -637,11 +642,25 @@ export function makeUI(React: unknown, _ctx: Ctx) {
                 h("span", { className: "dss-muted" }, "到期后本插件会删除官方任务"))
             : null,
           editing
-            ? h("div", { className: "dss-field" },
-                h("label", null, "任务会话"),
-                h("div", { className: "dss-note" },
-                  `${p.task!.sessionTitle ?? "（无标题）"} · ${p.task!.sessionId}`,
-                  p.task!.agentPreset !== undefined ? h("span", { className: "dss-muted" }, ` · preset：${p.task!.agentPreset}`) : null),
+            ? h("div", { className: "dss-form" },
+                h("div", { className: "dss-field" },
+                  h("label", null, "任务会话"),
+                  h("div", { className: "dss-note" },
+                    nativeNextRun ? "每次执行时创建新会话" : `${p.task!.sessionTitle ?? "（无标题）"} · ${p.task!.sessionId}`,
+                    p.task!.agentPreset !== undefined ? h("span", { className: "dss-muted" }, ` · preset：${p.task!.agentPreset}`) : null)),
+                h("div", { className: "dss-field" },
+                  h("label", null, "任务工作区"),
+                  p.workspaces.length === 0
+                    ? h("div", { className: "dss-warn" }, "没有可用工作区：请先在左侧新建/打开一个工作区")
+                    : h("select", { className: "dss-sel dss-select-workspace", value: workspaceId, onChange: (e: { target: { value: string } }) => setWorkspaceId(e.target.value) },
+                        p.workspaces.some(w => w.workspaceId === workspaceId) || workspaceId === ""
+                          ? null
+                          : h("option", { key: workspaceId, value: workspaceId }, `当前绑定（未登记）· ${workspaceId.slice(0, 8)}`),
+                        p.workspaces.map(w => h("option", { key: w.workspaceId, value: w.workspaceId }, `${w.title} · ${w.path}`))),
+                  h("div", { className: "dss-note" },
+                    nativeNextRun ? "以后每次执行都在所选工作区创建会话。" : modeChecked
+                      ? "保存后立即替换「下一次执行」的会话，之后每轮都在该目录新建会话；已跑过的历史会话保留，不会被改写。"
+                      : "保存后会创建新的任务会话并切换官方 Schedule 目标；旧会话保留，不会删除。")),
                 h("div", { className: "dss-field" },
                   h("label", null, "下一次新会话 preset"),
                   presets.loading
@@ -686,12 +705,12 @@ export function makeUI(React: unknown, _ctx: Ctx) {
                       h("div", { className: "dss-note" }, "现有会话的 agent 模式已固定（首轮后锁定），任务沿用该会话现状。"))),
           h("div", { className: "dss-field" },
             h("label", null, "执行模型"),
-            models.loading
+            nativeNextRun ? h("div", { className: "dss-note" }, "由官方 Schedule 为每次执行新建会话，使用宿主的默认模型。") : models.loading
               ? h("div", { className: "dss-muted" }, "模型清单加载中…")
               : models.error !== null
                 ? h("div", { className: "dss-warn" }, `模型清单加载失败：${models.error}（可留空用默认）`)
                 : modelSelect,
-            h("div", { className: "dss-note" }, "指定后在保存时应用到任务会话；与在会话里手动切换模型同链路，会同步更新全局默认模型。部分模型无工具/推理能力，请选择可执行的模型。")),
+            nativeNextRun ? null : h("div", { className: "dss-note" }, "指定后在保存时应用到任务会话；与在会话里手动切换模型同链路，会同步更新全局默认模型。部分模型无工具/推理能力，请选择可执行的模型。")),
           h("label", { className: "dss-check" },
             h("input", {
               type: "checkbox",
@@ -702,8 +721,17 @@ export function makeUI(React: unknown, _ctx: Ctx) {
             h("span", null, "每次执行新建会话（日报/周报这类采集任务建议开）")),
           h("div", { className: "dss-note" },
             recurringForm
-              ? `开启后每次触发都会新建一个会话（命名「${(title.trim() === "" ? "任务名" : title.trim()).slice(0, 20)} · 日期 时间」），本次执行的历史留在它自己的会话里，互不污染；关闭 = 一直追加到同一个会话（${sessionMode === "per-run" ? "本次执行会话会从下一个周期起各自独立" : "固定会话"}）。`
-              : "单次任务只执行一次，固定使用同一个会话（没有「下一次」可轮转）。"),
+              ? "开启后每轮在自己的会话中执行。关闭后，下一轮起沿用同一个专属会话。"
+              : "单次任务只执行一次。"),
+          modeChecked ? h("label", { className: "dss-check" },
+            h("input", {
+              type: "checkbox",
+              checked: archiveNextDay,
+              onChange: (e: { target: { checked: boolean } }) => setArchiveNextDay(e.target.checked),
+            }),
+            h("span", null, "第二天自动归档已成功执行的会话")) : null,
+          modeChecked ? h("div", { className: "dss-note" },
+            "按任务时区到次日后归档独立执行会话，仍可从运行历史打开。会话活动结束后再归档，已置顶会话保留。") : null,
           h("label", { className: "dss-check" },
             h("input", { type: "checkbox", checked: notify, onChange: (e: { target: { checked: boolean } }) => setNotify(e.target.checked) }),
             h("span", null, "执行完成后推送状态（由 dsh-notify-alert 发送到已配置的企业微信 / WxPusher）")),
@@ -796,6 +824,7 @@ export function makeUI(React: unknown, _ctx: Ctx) {
         h("div", { className: "dss-run-line" },
           h("span", { className: "dss-run-time" }, fmtDateTime(e.at)),
           h("span", { className: state.tone }, state.label),
+          e.archivedAt !== undefined ? h("span", { className: "dss-badge dss-badge-ended" }, "已归档") : null,
           e.reason === "manual-run" ? h("span", { className: "dss-badge dss-badge-ended" }, "手动执行") : null,
           h("span", { className: "dss-run-session", title: e.sessionId }, e.sessionTitle ?? e.sessionId.slice(0, 12)),
           e.execution !== undefined ? h("span", { className: "dss-muted" }, `${(e.execution.durationMs / 1000).toFixed(1)}s`) : null,
@@ -830,7 +859,7 @@ export function makeUI(React: unknown, _ctx: Ctx) {
           t.agentPreset !== undefined ? h("span", { className: "dss-chip dss-chip-preset", title: t.agentPreset }, `preset · ${t.agentPreset}`) : h("span", { className: "dss-chip dss-chip-preset" }, "preset · 默认"),
           t.endsAt !== undefined ? h("span", { className: "dss-chip dss-chip-end" }, `截止 ${fmtDateTime(t.endsAt)}`) : null),
         h("div", { className: "dss-card-meta dss-card-detail" },
-          h("span", { title: t.sessionId }, `${t.sessionMode === "per-run" ? "下次目标" : "会话"} · ${t.sessionTitle ?? t.sessionId.slice(0, 12)}`),
+          t.nativeNewSession === true ? h("span", null, "下次执行时创建会话") : h("span", { title: t.sessionId }, `${t.sessionMode === "per-run" ? "下次目标" : "会话"} · ${t.sessionTitle ?? t.sessionId.slice(0, 12)}`),
           t.sessionMode === "per-run" && t.lastRunSessionId !== undefined ? h("span", { title: t.lastRunSessionId }, `上次执行 · ${t.lastRunSessionTitle ?? t.lastRunSessionId.slice(0, 12)}`) : null,
           t.lastDelivery !== undefined ? h("span", null, `最近投递 · ${fmtDateTime(t.lastDelivery.deliveredAt)}`) : null,
           h("span", { className: "dss-muted", title: t.prompt }, `提示词 ${t.prompt.length} 字`)),
@@ -852,7 +881,7 @@ export function makeUI(React: unknown, _ctx: Ctx) {
             t.historyTruncated === true
               ? h("span", { className: "dss-warn" }, `已截断：更早的记录已丢弃（每任务最多 ${RUN_HISTORY_LIMIT} 条）`)
               : null,
-            t.sessionMode !== "per-run" && active
+            (t.sessionMode !== "per-run" || t.nativeNewSession === true) && active
               ? h("button", { type: "button", className: "dss-btn-ghost", onClick: loadOfficial },
                   official === null ? "另看官方投递历史" : "刷新官方投递历史")
               : null),
@@ -884,7 +913,7 @@ export function makeUI(React: unknown, _ctx: Ctx) {
       h("div", { className: "dss-card-actions" },
         active ? h("button", { type: "button", className: "dss-btn-ghost", onClick: p.onEdit }, "编辑") : null,
         active ? h("button", { type: "button", className: "dss-btn-ghost", onClick: run }, "立即执行") : null,
-        p.openSession !== undefined
+        p.openSession !== undefined && t.sessionId !== ""
           ? h("button", { type: "button", className: "dss-btn-ghost", onClick: () => { try { p.openSession?.(t.sessionId); } catch (e) { window.alert("打开会话失败：" + String((e as Error).message)); } } }, "打开会话")
           : null,
         p.openSession !== undefined && t.sessionMode === "per-run" && t.lastRunSessionId !== undefined

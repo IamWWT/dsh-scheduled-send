@@ -132,6 +132,9 @@ export interface RunHistoryEntry {
   reason: RunReason;
   /** 执行结果；投递了但还没跑完（或进程重启丢观察）时为 undefined。 */
   execution?: ExecutionRecord;
+  /** The scheduler or plugin created this session for an individual run. */
+  dedicatedSession?: true;
+  archivedAt?: number;
 }
 
 /** 运行历史接口响应（每任务上限见 `RUN_HISTORY_LIMIT`）。 */
@@ -187,6 +190,9 @@ export interface TaskView {
   createdAt: number;
   /** 会话模式：`fixed`（一直追加到同一会话）或 `per-run`（每次执行新建会话）。 */
   sessionMode: SessionMode;
+  /** Official Schedule will create the next session at delivery time. */
+  nativeNewSession?: true;
+  archiveNextDay: boolean;
   /** per-run：本次执行（已投递过）的那个会话；`sessionId` 则是下次目标会话。 */
   lastRunSessionId?: string;
   lastRunSessionTitle?: string;
@@ -224,6 +230,9 @@ export interface TaskCreateRequest {
    * builtin 的采集类任务 per-run；其余 fixed）。
    */
   sessionMode?: SessionMode;
+  archiveNextDay?: boolean;
+  /** Preserve an official new-session target when recreating a saved task. */
+  nativeNewSession?: true;
 }
 
 /** 更新任务请求；所有字段可选，省略保留原值。 */
@@ -233,8 +242,9 @@ export interface TaskUpdateRequest {
   prompt?: string;
   /** 集成方显式发布新版预置提示词，同时更新恢复默认基线。 */
   publishPresetPrompt?: boolean;
-  /** 发布提示词与模型。知识库任务可同时指定已存在的本机工作目录。 */
+  /** 发布提示词与模型；保留旧集成方语义。 */
   publishPresetConfiguration?: boolean;
+  /** 人工把任务会话切换到指定的本机工作区目录。 */
   workspacePath?: string;
   frequency?: Frequency;
   /** null = 清除截止时间（长期有效）；undefined = 保留。 */
@@ -246,6 +256,7 @@ export interface TaskUpdateRequest {
   model?: ModelRef | null;
   /** 切换「预置 / 用户自定义」归属。 */
   builtin?: boolean;
+  archiveNextDay?: boolean;
   /** 切换会话模式；单次任务不接受 per-run（报错，不静默改）。 */
   sessionMode?: SessionMode;
 }

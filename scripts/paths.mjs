@@ -15,7 +15,7 @@
  *   2. 同级目录相对探测：从插件目录向上逐级查找兄弟目录 deepseek-harness
  *      （dsh-plugins/<plugin> 与 deepseek-harness 同级 —— 各机器都成立）
  *   3. DSH home 下的 profile node_modules
- *      （用运行时 HOME + DSH_HOME；home 目录名默认 .dsh-dev，可用 DSH_HOME_DIRS 覆盖）
+ *      （用运行时 HOME + DSH_HOME；home 目录名默认 .dsh，可用 DSH_HOME_DIRS 覆盖）
  *
  * 用法：
  *   import { buildFallbackDirs, findTool, findTsc } from "./paths.mjs";
@@ -34,7 +34,7 @@ export function pluginRoot(importMetaUrl) {
 
 /**
  * DSH home 的候选目录名 —— 唯一定义处。
- * 现行约定只有 `.dsh-dev`（历史 `.dsh` 已废弃，不再默认探测）；
+ * 现行约定只有 `.dsh`（历史 `.dsh` 已废弃，不再默认探测）；
  * 个别机器确需其它命名时用 `DSH_HOME_DIRS` 覆盖（逗号/分号分隔，按顺序探测）。
  */
 export const DSH_HOME_DIRS = (() => {
@@ -42,7 +42,7 @@ export const DSH_HOME_DIRS = (() => {
     .split(/[,;]/)
     .map((s) => s.trim())
     .filter(Boolean);
-  return override.length ? override : [".dsh-dev"];
+  return override.length ? override : [".dsh"];
 })();
 
 /**
@@ -88,7 +88,7 @@ export function buildFallbackDirs(opts = {}) {
   }
 
   // 3) DSH home 下的 profile node_modules
-  //    显式 DSH_HOME 优先；随后按候选目录名探测（.dsh-dev 是现行约定）。
+  //    显式 DSH_HOME 优先；随后按候选目录名探测（.dsh 是现行约定）。
   const homes = [];
   if (process.env.DSH_HOME) {
     const h = process.env.DSH_HOME.replace(/^~(?=[\\/]|$)/, homedir());

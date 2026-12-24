@@ -13,7 +13,7 @@ DSH 定时任务插件：给**提示词**设定发送计划（单次 / 每天 / 
 本插件不重写调度，只补官方没有的四件事——**管理表单、有效期、执行状态观察、通知联动**，
 并让「定时任务」页取代官方「自动化任务」入口。
 
-现行版本 **0.10.20**（适配上游 Schedule v2 契约：`create(request{timing,target})` / `edit` /
+现行源码版本 **0.10.25**（核对官方会话目标，增加周期任务次日归档。0.10.20 起适配上游 Schedule v2 契约：`create(request{timing,target})` / `edit` /
 catalog 条目 `target.sessionId`——修复 11-01 上游升级后新建、轮转、恢复默认、编辑删除全部失效的故障）；
 主区任务页可滚动至列表末尾，设置中的内嵌列表跟随设置页滚动。集成方显式发布预置提示词会更新恢复默认的基线。0.10.11 已修复预置任务恢复时重复创建的问题。
 版本历史见 [CHANGELOG.md](CHANGELOG.md)。
@@ -92,7 +92,7 @@ WorkBuddy 式创建表单（频率 / 有效期 / 目标会话 / Agent 模式 / �
 
 ## 隐藏官方「自动化任务」UI
 
-官方调度服务保留、客户端 UI 禁用——profile patch（Ubuntu = `~/.dsh-dev/profiles/web/cordis.patch.yml`）：
+官方调度服务保留、客户端 UI 禁用——profile patch（Ubuntu = `~/.dsh/profiles/web/cordis.patch.yml`）：
 
 ```yaml
 - id: ui-schedule
@@ -109,7 +109,7 @@ WorkBuddy 式创建表单（频率 / 有效期 / 目标会话 / Agent 模式 / �
 pnpm check && npm pack        # 门禁构建 + 八组测试 + 打包 → dsh-scheduled-send-0.10.13.tgz
 # 重启后验收：node scripts/verify-v2-restart.mjs --token <启动token> --expect 0.10.13
 
-# Ubuntu 源码版（CLI 不在 PATH；脚本默认 DSH_HOME=~/.dsh-dev、profile=web）
+# Ubuntu 源码版（CLI 不在 PATH；脚本默认 DSH_HOME=~/.dsh、profile=web）
 DSH_CLI=<cli 绝对路径> ops/linux/install-plugin.sh \
   dsh-plugins/dsh-scheduled-send/dsh-scheduled-send-0.10.13.tgz --apply
 
@@ -120,7 +120,7 @@ DSH_CLI=<cli 绝对路径> ops/linux/install-plugin.sh \
 - 装完核对 `profiles/web/node_modules/dsh-scheduled-send/lib` 真实存在（`pnpm verify:installed`）。
 - **重打包必须升版本号**（五处同步，见 [AGENTS.md](AGENTS.md)）；同版本重打包会被 pnpm 按
   integrity 判「已最新」，残留旧解压产物 → 启动即 `ERR_MODULE_NOT_FOUND`。
-- 重启生效 **需用户同意**：Ubuntu `systemctl --user restart dsh-dev-web`；
+- 重启生效 **需用户同意**：Ubuntu `systemctl --user restart dsh-web`；
   Windows 托盘退出后重开桌面应用。
 
 ## 构建与验证
@@ -146,7 +146,7 @@ pnpm e2e                # 端到端 API：node scripts/e2e-3082.mjs [base] --tok
 
 | 环境 | 支持度 | 验证状态 |
 |---|---|---|
-| `ubuntu-4090`（源码构建，127.0.0.1:3082 + CF Tunnel 公网） | 全量 | 生产 `~/.dsh-dev/profiles/web` 已装 **0.10.9**（11-01 起因上游 schedule v2 契约断裂，新建/轮转/恢复默认失效，见 `docs/管理/RMP-风险管理.md` 事故 0805）；**0.10.10** 已在隔离实例 3084 真跑验证（创建/更新/删除/恢复默认/per-run 轮转全通，日志 `ops/logs/sched-v2-0.10.10-iso-3084.log`）；**0.10.11** 已装生产 profile，**待重启生效**（修「恢复默认重复建任务」） |
+| `ubuntu-4090`（源码构建，127.0.0.1:3082 + CF Tunnel 公网） | 全量 | 生产 `~/.dsh/profiles/web` 已装 **0.10.24**（0.10.25 已适配宿主 0.4.0，待装）。2026-12-12 重启后在 3082 登录实测，六条周期任务保留原官方目标，编辑表单正确显示逐次新开会话与默认开启的次日归档。实际归档写入在 3084 隔离实例实测。 |
 | `windows-lite`（官方桌面版 profile `desktop`） | 全量 | **未在 Windows 实测**。调度跑在桌面 host 进程内，「离开电脑仍触发」前提是 dsh 进程保持运行；装完须**托盘退出后重开**才生效 |
 
 - 数据层：官方 `storages/schedule.json`（任务真身）+ `<stateDir>/tasks-meta.json`（插件元数据），
@@ -183,6 +183,18 @@ monorepo 目录 `dsh-plugins/dsh-scheduled-send/` 下，但**仍是独立 git �
 `dsh-plugins`/管理根的 gitlink，不进 monorepo 的版本同步范围）。
 遵循 [DeepSeek 共用目录约定](../../dsh-agent-presets/docs/DIRECTORY-LAYOUT.md)，管理根统一写作 `<DEEPSEEK_ROOT>`；
 Bash/systemd 命令只适用于 `ubuntu-4090`。
+
+## 周期任务会话与次日归档
+
+新建周期任务并选择「新建任务会话」时，表单默认每次新建。已有任务按官方目标与插件轮转设置显示，固定会话的原设置会保留。官方逐次新建的任务使用宿主默认模型。由插件轮转的任务可以沿用表单里指定的模型。
+
+勾选「第二天自动归档已成功执行的会话」后，插件按任务时区在次日归档已确认成功的独立运行会话。该项默认开启，可在编辑任务时关闭。已置顶、仍被任务使用、未确认归属和失败的运行会话保留。宿主报告会话仍在运行时，插件稍后重试。归档通过宿主工作区服务，运行历史仍可打开会话，也可用官方界面恢复归档。
+
+固定会话会继续积累模型上下文。希望每轮从空上下文开始时，启用「每次执行新建会话」。对旧会话归档只影响会话列表和可用状态。
+
+## 编辑已有任务可改工作区（0.10.22）
+
+任务卡「编辑」弹窗里能直接改**任务工作区**：每次新建（per-run）任务 = 保存后立即替换「下一次执行」的会话，之后每轮在新目录新建会话；固定会话任务 = 新建任务会话并切换官方 Schedule 目标，旧会话保留不删。任务当前绑定若未在登记表里（历史遗留或已归档），下拉会多一项「当前绑定（未登记）」，避免以为改了实际没变。0.10.21 及以前这个控件被误嵌在「新建任务」分支内，编辑态永远看不到，只能删任务重建。
 
 ## 任务会话与工作区成员席位（0.10.7）
 

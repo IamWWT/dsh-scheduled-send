@@ -56,9 +56,9 @@ await esbuild.build({
 });
 const { makeUI } = await import(pathToFileURL(outfile).href + "?t=" + Date.now());
 
-const REACT_DOM_DIR = join(HARNESS, "node_modules/.pnpm/react-dom@18.3.1_react@18.3.1/node_modules/react-dom");
-const React = req(join(REACT_DOM_DIR, "../react"));
-const createRoot = req(join(REACT_DOM_DIR, "client.js")).createRoot;
+const webRequire = createRequire(join(HARNESS, "apps/web/package.json"));
+const React = webRequire("react");
+const { createRoot } = webRequire("react-dom/client");
 const { createElement, act } = React;
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -77,6 +77,9 @@ const task = {
   scheduledAt: new Date(Date.now() + 3600_000).toISOString(),
   status: "active",
   notify: true,
+  sessionMode: "per-run",
+  nativeNewSession: true,
+  archiveNextDay: true,
   createdAt: Date.now(),
   lastExecution: { status: "success", at: Date.now(), durationMs: 1234, summary: "ok" },
 };
@@ -123,7 +126,17 @@ if (typeof poll === "function") {
 assert.equal(captured.error, null, `TaskPage 两次渲染（空→有）不应触发错误边界：${captured.error ?? "(无)"}`);
 assert.ok(window.document.body.textContent.includes("测试任务"), "任务行应渲染出标题");
 
-try { root.unmount(); } catch { /* 忽略 */ }
+const edit = Array.from(window.document.querySelectorAll("button")).find(button => button.textContent === "编辑");
+await act(async () => { edit.click(); });
+const checkbox = label => Array.from(window.document.querySelectorAll("label"))
+  .find(element => element.textContent.includes(label))?.querySelector("input");
+assert.equal(checkbox("每次执行新建会话")?.checked, true, "官方逐次新建的任务在编辑时必须显示已开启");
+assert.equal(checkbox("第二天自动归档")?.checked, true, "逐次新建的周期任务默认归档");
+await act(async () => { checkbox("第二天自动归档").click(); });
+assert.equal(checkbox("第二天自动归档")?.checked, false, "归档开关可单独关闭");
+
+
+await act(async () => { root.unmount(); });
 
 console.log("✔ TaskPage hooks 稳定性回归通过（空→有两次渲染，无 #310）");
 
@@ -161,7 +174,7 @@ const onceTask = {
   assert.equal(host.querySelector("[data-scheduled-dock]"), null,
     "周期任务（cron）不得渲染到输入框 dock");
   assert.ok(!host.textContent.includes("月报-月度总结"), "周期任务标题不得出现在 dock");
-  try { dockRoot.unmount(); } catch { /* 忽略 */ }
+  await act(async () => { dockRoot.unmount(); });
 }
 
 {
@@ -170,7 +183,7 @@ const onceTask = {
   assert.ok(dock !== null, "一次性任务（once）应渲染到输入框 dock");
   assert.ok(dock.textContent.includes("一次性提醒"), "dock 应展示一次性任务标题");
   assert.ok(!dock.textContent.includes("月报-月度总结"), "dock 不得混入周期任务");
-  try { dockRoot.unmount(); } catch { /* 忽略 */ }
+  await act(async () => { dockRoot.unmount(); });
 }
 
 console.log("✔ 输入框 dock 过滤回归通过（一次性上 dock / 周期任务不上 dock）");
