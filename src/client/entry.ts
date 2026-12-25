@@ -1,20 +1,7 @@
-/**
- * dsh-scheduled-send — Client 入口（浏览器侧，DSH ModuleLoader 握手）。
- *
- * 注册点：
- *   1. `conversation.input.right`：输入框「⏰ 定时」快捷入口（取当前草稿，一次性）；
- *   2. `conversation.input.dock`：当前会话的待执行任务 dock；
- *   3. `main` + `sidebar.panellist`：左侧「定时任务」主页（WorkBuddy 式表单/列表）；
- *   4. `settings.section`：设置内入口（复用同一页面，保持旧入口可用）。
- *
- * 官方 `ui-schedule` 由 profile patch 禁用；本插件是唯一的调度 UI，
- * 但调度/持久化/投递仍由宿主 `ctx.schedule` 完成。
- */
 import { makeUI, type MainUI, type WorkspaceRow, type SessionRow, type PresetRow, type ModelOption } from "./ui.ts";
 import { sessionOpenerOf } from "../shared/session-opener.ts";
 import { sessionMetaOf } from "../shared/session-meta.ts";
 
-/** remote 调用统一超时（下拉数据源；失败给明确文案，不静默）。 */
 function withTimeout<T>(p: Promise<T>, ms: number, label: string): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error(`${label}超时（${ms}ms）`)), ms);
@@ -22,7 +9,6 @@ function withTimeout<T>(p: Promise<T>, ms: number, label: string): Promise<T> {
   });
 }
 
-/** RemoteResult 解包：{ok:true, value} → value；失败抛错。 */
 function unwrapRemote(value: unknown): unknown {
   const r = value as { ok?: boolean; value?: unknown; error?: unknown } | null | undefined;
   if (r === null || r === undefined) throw new Error("远端返回为空");
@@ -156,8 +142,6 @@ window.__ModuleLoader__?.load({
             .map(x => ({ id: String(x.id), name: String(x.name ?? x.id) }));
         };
         const fetchModels = async (): Promise<ModelOption[]> => {
-          // 宿主远端是 `models.catalog`（`{ok,value:{groups:[{id,name,models:[{id,name}]}]}}`）；
-          // `remote.session` 从来没有 modelCatalog 方法（0.3.0 / 0.4.0 都核过），用它等于列表恒空。
           const remote = ctx.get("remote.models") as { catalog?: () => Promise<unknown> } | undefined;
           if (remote?.catalog === undefined) throw new Error("宿主未提供 models.catalog 远端");
           const catalog = unwrapRemote(await withTimeout(remote.catalog(), 10000, "加载模型清单")) as
@@ -185,7 +169,6 @@ window.__ModuleLoader__?.load({
           fetchModels,
         };
 
-        // 左侧主导航：与官方「自动化任务」同位置；官方 ui-schedule 在 profile 层禁用。
         slots.inject("main", () =>
           slots.register(
             { name: "main", key: "scheduled-send", inject: () => injected },
@@ -204,11 +187,6 @@ window.__ModuleLoader__?.load({
             ui.PanelIcon,
           ));
 
-        // 官方壳层 UI（品牌区隐藏、收起按钮落位）自 0.10.2 起由 dsh-ui-shell 集中接管，
-        // 本插件不再注册 sidebar.brand.* 插槽：一处改官方 UI，避免多个插件抢同一个 single 插槽。
-
-
-        // 输入框工具行「⏰ 定时」：快速把当前草稿排成一次性任务。
         slots.inject("conversation.input.right", () =>
           slots.register(
             {
@@ -220,7 +198,6 @@ window.__ModuleLoader__?.load({
             ui.InputBadge,
           ));
 
-        // 当前会话的**一次性**任务 dock（周期任务不上 dock，见 ui.ScheduledDock 过滤）。
         slots.inject("conversation.input.dock", () =>
           slots.register(
             {
@@ -232,7 +209,6 @@ window.__ModuleLoader__?.load({
             ui.ScheduledDock,
           ));
 
-        // 设置内入口：复用同一页面，保持旧路径可用。
         slots.inject("settings.section", () =>
           slots.register(
             { name: "settings.section", id: "scheduled-send", order: 11, label: () => "定时任务" },

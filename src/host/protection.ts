@@ -1,4 +1,3 @@
-/** Configuration recovery only. Official Schedule remains the task authority. */
 import {existsSync, mkdirSync, readFileSync, renameSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import type {TaskView} from '../shared/types.ts';
@@ -17,13 +16,6 @@ export class ProtectionStore {
     const file=join(this.dir,'task-protection.json'),tmp=file+'.tmp';
     writeFileSync(tmp,JSON.stringify(this.data,null,2),{mode:0o600});renameSync(tmp,file);
   }
-  /**
-   * 同一标题只保留一条预置基线。
-   *
-   * 历史 rebind（轮转/恢复默认重建）会留下「旧 id + 新 id」成对条目；成对的基线会让
-   * `restoreDefaults()` 对每个标题重建两次（2026-11-06 生产实测：恢复默认一次多出 4 个重复任务）。
-   * 只做去重，**不覆盖既有基线快照**：基线是出厂配置，恢复默认要靠它修正用户编辑。
-   */
   capture(tasks: TaskView[]): void {
     const before=JSON.stringify(this.data);
     const live=new Set(tasks.map(task=>task.id));
@@ -37,7 +29,6 @@ export class ProtectionStore {
     for(const task of tasks){
       if(task.status==='active' && recurring(task))this.data.recurring[task.id]=task;
       else delete this.data.recurring[task.id];
-      // 只登记新出现的预置任务；不覆盖既有基线快照（否则用户编辑会把基线一起改掉）。
       if(task.builtin===true && !this.data.defaults.some(item=>item.taskId===task.id)){
         this.data.defaults.push({key:task.id,taskId:task.id,task});
       }
@@ -54,5 +45,4 @@ export class ProtectionStore {
     writeFileSync(join(dir,Date.now()+'-'+Math.random().toString(36).slice(2)+'.json'),JSON.stringify({at:new Date().toISOString(),tasks,protection:this.data},null,2),{mode:0o600,flag:'wx'});
   }
 }
-/** 周期任务判定（every/daily/weekly/cron）；入参只要带 frequency，TaskView 与官方行都能传。 */
 export const recurring=(task: {frequency: TaskView['frequency']}): boolean=>['every','daily','weekly','cron'].includes(task.frequency.kind);

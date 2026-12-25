@@ -1,11 +1,3 @@
-/**
- * dsh-scheduled-send — Host HTTP 路由单元测试（纯 Node，无外部依赖）。
- *
- * 覆盖 0.8.0 端点：health / tasks / update / delete / delete-inactive / run / history，
- * 以及精确路由上的宿主鉴权拒绝。readBody 仍直接读 req（历史上误传 res 会永久挂起）。
- *
- * 运行：node test/routes-test.mjs
- */
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -73,7 +65,7 @@ const ctx = {
     async prompt(r) { prompts.push(r); return {}; },
   },
   sessions: { get: () => undefined },
-  get() { return undefined; }, // 无 connection：本地测试放行
+  get() { return undefined; },
   on() { return () => {}; },
 };
 
@@ -108,7 +100,6 @@ function invoke(path, opts = {}) {
   return done;
 }
 
-// 1) 健康检查
 {
   const { status, body } = await invoke("/health");
   assert.equal(status, 200);
@@ -116,7 +107,6 @@ function invoke(path, opts = {}) {
   assert.equal(body.scheduleService, true);
 }
 
-// 2) 创建任务（工作区 → 建会话）
 {
   const { status, body } = await invoke("/tasks", {
     method: "POST",
@@ -133,14 +123,12 @@ function invoke(path, opts = {}) {
   assert.equal(body.task.sessionId, "sess-created");
 }
 
-// 3) 列表
 {
   const { body } = await invoke("/tasks");
   assert.equal(body.ok, true);
   assert.equal(body.tasks.length, 1);
 }
 
-// 4) 更新冲突 → 明确失败
 {
   const { body } = await invoke("/tasks/update", {
     method: "POST",
@@ -150,7 +138,6 @@ function invoke(path, opts = {}) {
   assert.match(body.error, /拒绝更新/);
 }
 
-// 5) 立即执行
 {
   const { body } = await invoke("/tasks/run", { method: "POST", json: { id: "s-1" } });
   assert.equal(body.ok, true);
@@ -158,7 +145,6 @@ function invoke(path, opts = {}) {
   assert.equal(prompts[0].mode, "queue");
 }
 
-// 6) 历史
 {
   const { body } = await invoke("/tasks/history", {
     method: "POST",
@@ -168,7 +154,6 @@ function invoke(path, opts = {}) {
   assert.equal(body.records.length, 1);
 }
 
-// 6b) 插件自持运行历史（0.10.9）：POST 参数校验 + 形状；手动执行会记一条
 {
   const { status, body } = await invoke("/tasks/run-history", { method: "POST", json: { id: "s-1", limit: 10 } });
   assert.equal(status, 200);
@@ -189,7 +174,6 @@ function invoke(path, opts = {}) {
   assert.match(String(unknownTask.body.error), /不存在/u);
 }
 
-// 7) 删除 + 清理已结束
 {
   const del = await invoke("/tasks/delete", { method: "POST", json: { id: "s-1" } });
   assert.equal(del.body.ok, true);
@@ -197,13 +181,11 @@ function invoke(path, opts = {}) {
   assert.equal(clean.body.ok, true);
 }
 
-// 8) 方法错误
 {
   const { status } = await invoke("/tasks", { method: "PATCH" });
   assert.equal(status, 405);
 }
 
-// 9) 精确路由也必须过宿主鉴权
 {
   const handlers2 = new Map();
   const ctx2 = {

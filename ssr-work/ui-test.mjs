@@ -1,8 +1,6 @@
-// src/shared/constants.ts
 var MAX_PENDING_PER_SESSION = 3;
 var API_TIMEOUT_MS = 1e4;
 
-// src/shared/session-meta.ts
 function sessionMetaOf(snap) {
   const out = {};
   const byId = snap?.byId;
@@ -16,7 +14,6 @@ function sessionMetaOf(snap) {
   return out;
 }
 
-// src/client/ui.ts
 function pad2(n) {
   return String(n).padStart(2, "0");
 }
@@ -40,7 +37,7 @@ function countdown(ms) {
   return `${sec}\u79D2\u540E`;
 }
 function resolveAt(day, hh, mm, ss) {
-  const d = /* @__PURE__ */ new Date();
+  const d =new Date();
   d.setDate(d.getDate() + day);
   d.setHours(hh, mm, ss, 0);
   return d.getTime();
@@ -183,7 +180,7 @@ function makeUI(React, _ctx) {
     const draft = typeof draftRaw === "string" ? draftRaw : "";
     const sessionId = String(pp.sessionId ?? "").trim();
     const setDraft = pp.inputActions?.setDraft;
-    const now = /* @__PURE__ */ new Date();
+    const now =new Date();
     const [open, setOpen] = useState(false);
     const [chipEl, setChipEl] = useState(null);
     const [anchor, setAnchor] = useState(null);
@@ -295,7 +292,6 @@ function makeUI(React, _ctx) {
         "\u23F0 \u5B9A\u65F6\u53D1\u9001",
         h("span", { className: "sub" }, sessionId ? "\u76EE\u6807\uFF1A\u5F53\u524D\u4F1A\u8BDD" : "\u65E0\u5F53\u524D\u4F1A\u8BDD")
       ),
-      // 时间：时:分:秒 + 今天/明天（今天只可定当前之后，明天 0–24）
       h(
         "div",
         { style: { display: "flex", flexDirection: "column", gap: 6 } },
@@ -336,7 +332,6 @@ function makeUI(React, _ctx) {
         ),
         todayPast ? h("div", { className: "dss-warn" }, "\u8BE5\u65F6\u523B\u5DF2\u8FC7\uFF1A\u4ECA\u5929\u53EA\u53EF\u5B9A\u5F53\u524D\u65F6\u523B\u4E4B\u540E\u7684\u65F6\u95F4\uFF0C\u8BF7\u6539\u9009\u300C\u660E\u5929\u300D\u3002") : null
       ),
-      // 内容：直接取输入框草稿，只读预览
       h(
         "div",
         { style: { display: "flex", flexDirection: "column", gap: 6 } },

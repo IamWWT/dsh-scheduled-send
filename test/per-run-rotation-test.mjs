@@ -1,20 +1,3 @@
-/**
- * dsh-scheduled-send — 0.10.8「每次执行新建会话」（per-run 轮转）回归测试。
- *
- * 纯 Node，mock 官方 ctx.schedule / sessionController / workspaceRegistry。
- * 覆盖：
- *   1. 会话模式缺省判定（builtin 采集类 per-run、自定义/单次 fixed）；
- *   2. per-run 首次会话命名带日期时间 + 建后即退席；
- *   3. 投递后轮转：新会话 → 新官方任务 → 删旧任务，配置与元数据全继承；
- *   4. 轮转幂等（同一条投递只轮转一次；刷新多次不重复建会话）；
- *   5. 第二次投递再轮转（每天都一个新会话，任务指向第三个未用会话）；
- *   6. fixed 任务不受影响（只用一个会话）；
- *   7. 轮转失败保留原任务并给出可见错误（会话建不出来 / 删旧失败要回滚）；
- *   8. 崩溃留下的半截交换（pendingSwap）自愈；
- *   9. 执行过的轮转会话在 turn/start 后挂回工作区。
- *
- * 运行：node test/per-run-rotation-test.mjs
- */
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -27,7 +10,6 @@ assert.equal(typeof Bridge, "function", "lib/index.js 应导出 ScheduleBridge")
 
 const iso = (offset) => new Date(Date.now() + offset).toISOString();
 
-/** 官方 Schedule 的最小 mock（与 smoke-test 同形，外加失败注入）。 */
 function createSchedule() {
   const entries = [];
   const calls = [];
@@ -83,7 +65,6 @@ function createSchedule() {
     async history() {
       return { records: [], earlierRecordsUnavailable: false };
     },
-    /** 模拟一次官方投递：给任务行写回执（官方 commit 后才 emit schedule/changed）。 */
     deliver(id, messageId) {
       const entry = entries.find(e => e.id === id);
       assert.ok(entry !== undefined, `投递目标任务 ${id} 不存在`);
@@ -156,7 +137,6 @@ const host = createHost();
 const bridge = new Bridge(host.ctx, stateDir, "test");
 bridge.start();
 
-// ── 1. 会话模式缺省判定 ───────────────────────────────────────────────
 const dailyFreq = { kind: "daily", time: "09:00:00", timeZone: "Asia/Shanghai" };
 
 const collectionDefault = await bridge.create({
@@ -205,14 +185,12 @@ const onceCollection = await bridge.create({
 });
 assert.equal(onceCollection.sessionMode, "fixed", "单次任务强制 fixed（无下一次可轮转）");
 
-// 单次任务禁止事后切成 per-run（报错而不是静默降级）
 await assert.rejects(
   () => bridge.update({ id: onceCollection.id, sessionMode: "per-run" }),
   /单次任务不支持/,
   "单次任务切 per-run 应报错",
 );
 
-// ── 2. per-run 首次会话命名 + 建后即退席 ───────────────────────────────
 const firstSession = host.createdSessions[0].sessionId;
 const firstRename = host.renamed.find(r => r.sessionId === firstSession);
 assert.ok(firstRename !== undefined, "per-run 建会话后应 rename");
@@ -224,15 +202,12 @@ assert.ok(
 );
 assert.equal(host.attached.has(firstSession), false, "退席后不在工作区名单");
 
-// ── 3. 投递后轮转：新会话 → 新任务 → 删旧任务，配置全继承 ──────────────
 await bridge.update({ id: collectionDefault.id, endsAt: Date.now() + 5 * 86400_000 });
 const beforeRotate = host.createdSessions.length;
 const taskCountBefore = host.schedule.entries.length;
 const oldId = collectionDefault.id;
 host.schedule.deliver(oldId, "msg-A");
 
-// 官方 runtime 仍持有执行槽时，per-run 不得删旧任务/轮转；否则运行中的会话会收到
-// `[SCHEDULE CHANGE] change: deleted`，模型会误判为用户取消任务。
 const deliveredEntry = host.schedule.entries.find(e => e.id === oldId);
 assert.ok(deliveredEntry !== undefined);
 deliveredEntry.executionActive = true;
@@ -240,7 +215,6 @@ let list = await bridge.list();
 assert.equal(host.createdSessions.length, beforeRotate, "执行中不得新建轮转会话");
 assert.equal(host.schedule.entries.some(e => e.id === oldId), true, "执行中不得删除旧任务行");
 
-// 执行结束（官方 executionActive 消失）后才允许轮转。
 delete deliveredEntry.executionActive;
 list = await bridge.list();
 assert.equal(host.createdSessions.length, beforeRotate + 1, "投递并执行结束后应新建 1 个会话");
@@ -270,7 +244,6 @@ assert.equal(rotatedCreate.request.timing.daily.time, "09:00:00", "频率配置�
 assert.equal(rotatedCreate.request.title, "日报-每日日记收集", "标题保留");
 assert.equal(rotatedCreate.request.prompt, "收集今天的日记", "提示词保留");
 
-// ── 4. 幂等：同一投递不重复轮转 ───────────────────────────────────────
 const afterFirstRotation = host.createdSessions.length;
 await bridge.list();
 await bridge.list();
@@ -281,7 +254,6 @@ assert.equal(
   "同一次投递只删一条旧任务",
 );
 
-// ── 5. 第二次投递 → 第三个会话（每天一个新会话，任务指向未使用的新会话） ──
 host.schedule.deliver(rotated.id, "msg-B");
 list = await bridge.list();
 assert.equal(host.createdSessions.length, afterFirstRotation + 1, "第二次投递再建一个会话");
@@ -293,36 +265,29 @@ assert.equal(next.lastRunSessionId, secondSession, "上一次执行会话跟着�
 assert.equal(host.schedule.entries.some(e => e.target?.sessionId === secondSession && e.title === "日报-每日日记收集"), false,
   "第二次执行的任务行已删除");
 
-// ── 5b. 手动二次触发：同一天对质量不满意，再点「立即执行」仍能完成 ──────
-// 用户实际场景：第一次自动收集完成后，觉得内容不够，手动再触发一次。
-// 0.10.15 起手动轮转延后到 turn/end，执行期间任务 ID 稳定；同一任务同一时间只允许一次手动执行。
 const manualFirstSession = next.sessionId;
 const promptsBeforeManual = host.prompts.length;
 await bridge.runNow(next.id);
 assert.equal(host.prompts.length, promptsBeforeManual + 1, "第一次手动执行应投递到当前任务会话");
 
-// 执行期间：任务行必须还是原 id / 原会话，不能提前轮转
 const duringManual = await bridge.list();
 const runningTask = duringManual.find(t => t.title === "日报-每日日记收集");
 assert.ok(runningTask !== undefined, "手动执行期间任务仍存在");
 assert.equal(runningTask.id, next.id, "手动执行期间不得提前换任务行");
 assert.equal(runningTask.sessionId, manualFirstSession, "手动执行期间不得提前换会话");
 
-// 第一次还没结束时，第二次点击必须被明确拒绝（不并发写同一份日报）
 await assert.rejects(
   () => bridge.runNow(next.id),
   /尚未结束|正在运行|请稍后再试/u,
   "同一任务手动执行未结束时，第二次触发应被拒绝",
 );
 
-// 模拟第一次手动执行完成（无 schedule framing，走 finishManualRun 归因）
 host.fire(manualFirstSession, {
   type: "assistant/message",
   data: { turn: 2, step: 1, message: { role: "assistant", content: [{ type: "text", text: "第一次手动收集完成" }] } },
 });
 host.fire(manualFirstSession, { type: "turn/end", data: { turn: 2, reason: { kind: "completed" } } });
 
-// turn/end 之后才轮转；等异步轮转落地，再做同一天第二次手动触发
 await new Promise(r => setTimeout(r, 50));
 const afterManual1 = await bridge.list();
 const taskAfterManual1 = afterManual1.find(t => t.title === "日报-每日日记收集");
@@ -331,7 +296,6 @@ assert.notEqual(taskAfterManual1.sessionId, manualFirstSession, "第一次手动
 const manualDelete1 = host.schedule.calls.filter(c => c.op === "edit" && c.request?.action === "delete").at(-1);
 assert.equal(manualDelete1.actorSessionId, manualFirstSession, "第一次手动轮转删旧任务时 actor=执行会话");
 
-// 同一天第二次手动触发：必须还能投递，执行期间仍稳定
 const manualSecondSession = taskAfterManual1.sessionId;
 await bridge.runNow(taskAfterManual1.id);
 assert.equal(host.prompts.length, promptsBeforeManual + 2, "第二次手动执行仍可投递");
@@ -354,7 +318,6 @@ assert.notEqual(taskAfterManual2.sessionId, manualSecondSession, "第二次手�
 const manualDelete2 = host.schedule.calls.filter(c => c.op === "edit" && c.request?.action === "delete").at(-1);
 assert.equal(manualDelete2.actorSessionId, manualSecondSession, "第二次手动轮转删旧任务时 actor=执行会话");
 
-// ── 6. fixed 任务不受影响 ─────────────────────────────────────────────
 const fixedEntry = host.schedule.entries.find(e => e.id === customTask.id);
 assert.ok(fixedEntry !== undefined);
 const fixedSessionsBefore = host.createdSessions.length;
@@ -365,7 +328,6 @@ const fixedAfter = host.schedule.entries.find(e => e.id === customTask.id);
 assert.ok(fixedAfter !== undefined, "fixed 任务行保持原 id");
 assert.equal(fixedAfter.target?.sessionId, customTask.sessionId, "fixed 任务始终用一个会话");
 
-// ── 7a. 轮转失败（会话建不出来）→ 保留原任务 + 可见错误 ────────────────
 const failTask = await bridge.create({
   title: "日报-失败演练",
   prompt: "x",
@@ -382,14 +344,12 @@ assert.ok(failView !== undefined, "轮转失败时任务必须保留");
 assert.equal(failView.sessionId, failSession, "失败后仍绑原会话");
 assert.match(String(failView.rotateError?.message), /模拟建会话失败/u, "失败原因写进 TaskView，页面可见");
 
-// 同一次投递最多重试 2 次，之后等下一次投递（避免每 5 秒重建一次会话/刷日志）
 const sessionsAfterFailure = host.createdSessions.length;
 await bridge.list();
 await bridge.list();
 await bridge.list();
 assert.equal(host.createdSessions.length, sessionsAfterFailure, "失败重试有上限，且失败阶段不留下半截会话");
 
-// 恢复正常后，下一次投递能正常轮转并清掉错误
 host.flags.failSessionCreate = false;
 host.schedule.deliver(failTask.id, "msg-E");
 list = await bridge.list();
@@ -398,7 +358,6 @@ assert.ok(healed !== undefined);
 assert.notEqual(healed.sessionId, failSession, "恢复后正常轮转");
 assert.equal(healed.rotateError, undefined, "成功轮转后清掉错误标记");
 
-// ── 7b. 删旧失败 → 回滚新增任务，旧任务原样保留 ────────────────────────
 const rollbackTask = await bridge.create({
   title: "日报-回滚演练",
   prompt: "y",
@@ -422,7 +381,6 @@ assert.equal(
 assert.equal(host.schedule.entries.some(e => e.title === "日报-回滚演练" && e.target?.sessionId !== rollbackSession), false,
   "回滚后不留指向新会话的任务行");
 
-// ── 8. 半截交换自愈（进程在「建新任务 → 删旧任务」之间退出） ─────────────
 const crashTask = await bridge.create({
   title: "日报-崩溃演练",
   prompt: "z",
@@ -430,7 +388,6 @@ const crashTask = await bridge.create({
   frequency: dailyFreq,
   builtin: true,
 });
-// 手工造出崩溃现场：官方表里同时有旧任务与「新会话上的同标题任务」，旧任务 meta 带 pendingSwap
 const crashNewSession = "sess-crash-new";
 const orphan = await host.schedule.create({
   title: "日报-崩溃演练",
@@ -460,13 +417,11 @@ assert.equal(survivor.id, orphan.id, "留下的是已建好的新任务");
 const survivorView = list.find(t => t.title === "日报-崩溃演练");
 assert.equal(survivorView.id, orphan.id);
 assert.equal(survivorView.lastRunSessionId, crashTask.sessionId, "继承「本次执行会话」");
-// 收尾后不得因为同一条 messageId 再轮转一次
 const sessionsAfterHeal = host.createdSessions.length;
 await healedBridge.list();
 assert.equal(host.createdSessions.length, sessionsAfterHeal, "收尾后不重复轮转");
 healedBridge.stop();
 
-// ── 9. 执行过的轮转会话在 turn/start 后挂回工作区 ──────────────────────
 assert.equal(host.attached.has(firstSession), false, "刚轮转走时该会话尚未挂回");
 host.fire(firstSession, { type: "turn/start", data: { turn: 1 } });
 await new Promise(r => setTimeout(r, 30));
@@ -475,7 +430,6 @@ assert.ok(
   host.workspaceCalls.some(c => c.op === "attach" && c.sessionId === firstSession),
   "挂回走 attachSession",
 );
-// 还没用过的新会话不能提前挂回（否则会被 web「新会话」复用）
 assert.equal(host.attached.has(thirdSession), false, "未执行的新会话保持退席");
 
 bridge.stop();

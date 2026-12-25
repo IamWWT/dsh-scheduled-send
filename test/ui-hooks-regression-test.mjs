@@ -1,11 +1,3 @@
-/**
- * Client UI hooks 稳定性回归测试（#310 防复发）。
- *
- * 0.8.0 起主页面是 TaskPage（列表空 → 有数据）。本测试用 jsdom + ErrorBoundary
- * 在同一 root 渲染两次，确保 hooks 数量不随数据变化；同时验证空态与任务行都能渲染。
- *
- * 运行：node test/ui-hooks-regression-test.mjs
- */
 import { createRequire } from "node:module";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -38,7 +30,7 @@ for (const k of [
   const value = window[k];
   if (value === undefined) continue;
   try { globalThis[k] = value; } catch {
-    try { Object.defineProperty(globalThis, k, { value, configurable: true, writable: true }); } catch { /* 跳过 */ }
+    try { Object.defineProperty(globalThis, k, { value, configurable: true, writable: true }); } catch {}
   }
 }
 
@@ -107,7 +99,6 @@ const props = {
   workspaces: [{ workspaceId: "ws-1", title: "工作区", path: "/tmp/a" }],
 };
 
-// 捕获 TaskPage 的 5s 轮询回调；不真的等 5 秒。
 let poll = null;
 Object.defineProperty(window, "setInterval", { configurable: true, writable: true, value: (fn) => { poll = fn; return 1; } });
 Object.defineProperty(window, "clearInterval", { configurable: true, writable: true, value: () => {} });
@@ -135,13 +126,10 @@ assert.equal(checkbox("第二天自动归档")?.checked, true, "逐次新建的�
 await act(async () => { checkbox("第二天自动归档").click(); });
 assert.equal(checkbox("第二天自动归档")?.checked, false, "归档开关可单独关闭");
 
-
 await act(async () => { root.unmount(); });
 
 console.log("✔ TaskPage hooks 稳定性回归通过（空→有两次渲染，无 #310）");
 
-// ── 0.10.1：输入框 dock 只展示一次性任务（周期任务常驻 dock 会让会话越开越乱） ──
-// 每次挂载一个全新 root：ScheduledDock 的 useEffect 依赖 [sessionId]，同 root 重渲染不会重新拉取。
 async function mountDock(tasks) {
   currentTasks = tasks;
   const host = window.document.createElement("div");

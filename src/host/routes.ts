@@ -1,23 +1,3 @@
-/**
- * dsh-scheduled-send — Host HTTP 路由（浏览器同源直连，前缀 /api/scheduled-send/）。
- *
- *   GET  health                 健康检查
- *   GET  tasks                  官方任务 + 插件元数据
- *   POST tasks                  新建任务（可自动建立工作区任务会话）
- *   POST tasks/update           编辑名称/提示词/频率/截止时间
- *   POST tasks/delete           删除任务
- *   POST tasks/delete-inactive  清除全部已结束任务
- *   POST tasks/run              立即投递到官方队列
- *   POST tasks/history          官方投递历史（只对当前任务行有效；轮转后为空）
- *   POST tasks/run-history      插件自持的运行历史（跨轮转/跨重启，0.10.9）
- *
- * 安全：这些是 **exact** 路由，匹配优先于 connection 的 `/api` 前缀路由，
- * 因此不会自动经过宿主鉴权。每个请求先调用 `connection.requestRejection`：
- * 公网入口只有带有效 dsh-auth cookie 的浏览器能管理任务；桌面/无 connection
- * 服务的本地环境才允许直连。
- *
- * ⚠️ 历史教训（v0.4.1 卡死根因）：`readBody` 必须读**请求对象 req**，绝不能传 res。
- */
 import type { ScheduleBridge } from "./bridge.ts";
 import type {
   HealthResponse,
@@ -88,7 +68,6 @@ function resolveConnection(ctx: unknown): ConnectionLike | undefined {
   }
 }
 
-/** 先过宿主鉴权；返回 true = 已写拒绝响应，调用方必须停止。 */
 function rejected(ctx: unknown, req: HttpReq, res: HttpRes): boolean {
   const connection = resolveConnection(ctx);
   if (connection?.requestRejection === undefined) return false;

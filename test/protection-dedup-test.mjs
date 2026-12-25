@@ -1,13 +1,3 @@
-/**
- * dsh-scheduled-send — ProtectionStore.capture 同标题去重单元测试（0.10.11）。
- *
- * 针对 2026-11-06 生产实测：`task-protection.json` 因历史 rebind/恢复默认累积了
- * 同标题成对/成组基线（10 条，含已删任务的旧 id），`restoreDefaults()` 逐条重建
- * 造成每个预置任务重复创建。本测试通过真实 Bridge 触发 capture，验证：
- *   1. 同标题多条基线 → 合并为一条，优先保留「目录里存活任务」的那条；
- *   2. 合并只改条目集合，不覆盖存活基线的 task 快照（恢复默认靠它修正用户编辑）；
- *   3. 用户手改过的 prompt 在合并后保留。
- */
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -31,7 +21,6 @@ function task(id, title, prompt) {
   };
 }
 
-// ── schedule mock（4 个存活 builtin 任务）──────────────────────────────────
 const live = [
   task("schedule-d1", "日报-每日日记收集", "prompt-日报（新）"),
   task("schedule-w1", "周报-周复盘", "prompt-周报（新）"),
@@ -62,7 +51,6 @@ const ctx = {
   workspaceRegistry: { archivedSessionIds: [], environments: { mainDirectory: () => "/tmp" }, list: () => [{ id: "ws", defaultEnvironmentId: "env-1", sessionIds: [] }] },
 };
 
-// ── 注入 10 条混合基线（模拟生产 08:52 恢复默认后）──────────────────────────
 const dead = [
   task("schedule-d0", "日报-每日日记收集", "prompt-日报（旧）"),
   task("schedule-w0", "周报-周复盘", "prompt-周报（旧）"),
@@ -73,14 +61,14 @@ const dead = [
 const defaults = [
   ...dead.map(t => ({ key: t.id, taskId: t.id, task: t })),
   ...live.map(t => ({ key: t.id, taskId: t.id, task: t })),
-  { key: "schedule-w1x", taskId: "schedule-w1", task: live[1] }, // 同 title 且同存活 id 的重复条目
+  { key: "schedule-w1x", taskId: "schedule-w1", task: live[1] },
 ];
 writeFileSync(join(stateDir, "task-protection.json"), JSON.stringify({ version: 1, recurring: {}, defaults, moves: {} }, null, 2));
 assert.equal(defaults.length, 10, "测试前置：10 条基线");
 
 const bridge = new Bridge(ctx, stateDir, "test");
 bridge.start();
-await bridge.list(); // 触发 doRefresh → capture
+await bridge.list();
 
 const prot = bridge.protection;
 assert.ok(prot !== undefined, "bridge 暴露 protection 存储");

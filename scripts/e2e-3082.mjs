@@ -1,15 +1,3 @@
-/**
- * dsh-scheduled-send — 端到端 API 测试（0.8.0 起的新 /tasks 契约）。
- *
- * 前置：dsh 已重启并加载当前版本本插件；有启动日志里的登录 token。
- * 用法：node scripts/e2e-3082.mjs [baseUrl] [--token <token>] [--session <id> | --workspace <id>]
- *   baseUrl 默认 http://127.0.0.1:3082；
- *   token/session/workspace 也可用环境变量 DSH_E2E_TOKEN / DSH_E2E_SESSION_ID / DSH_E2E_WORKSPACE_ID。
- *   未指定目标时，复用现存任务里第一个任务的投递目标（列表为空则报错退出）。
- *
- * 测试只创建一条「次日 03:07 单次」探针任务（近期内不会触发），list→update→delete 清理；
- * 不会调用 run，不会向真实会话发送消息。
- */
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
@@ -35,7 +23,6 @@ const packageUrl = new URL("../package.json", import.meta.url);
 const expectedVersion = JSON.parse(readFileSync(fileURLToPath(packageUrl), "utf8")).version;
 const timeoutMs = 8000;
 
-/** 登录后收集 dsh-auth-* 等 cookie，后续请求带上（原生鉴权口径见 docs/linux.md）。 */
 let cookieHeader = "";
 function captureCookies(response) {
   const raw = response.headers.getSetCookie?.() ?? [];
@@ -66,7 +53,6 @@ async function request(path, init = {}) {
   }
 }
 
-/** 用启动 token 走一次页面登录，兑换浏览器凭据 cookie。 */
 async function login() {
   if (token === undefined || token === "") {
     console.warn("[e2e] 未提供 --token：直接按无凭据尝试；若 401 请从启动日志补 token。");
@@ -95,7 +81,6 @@ function assert(condition, message) {
   if (!condition) throw new Error(message);
 }
 
-/** 次日 03:07（本地时区）ISO 串：近期内不会触发。 */
 function probeAt() {
   const d = new Date();
   d.setDate(d.getDate() + 1);
@@ -124,7 +109,6 @@ try {
     `tasks 列表失败（${before.status}）：${JSON.stringify(before)}`);
   console.log(`  PASS tasks 列表可读（当前 ${before.body.tasks.length} 条）`);
 
-  // 探针目标：显式 --session/--workspace 优先；否则复用现存任务的投递目标（不新建会话）
   const first = before.body.tasks[0];
   assert(wantedSession !== undefined || wantedWorkspace !== undefined || first !== undefined,
     "无探针目标：请传 --session/--workspace，或先让实例存在至少一个任务");
@@ -175,7 +159,7 @@ try {
   if (probeId !== undefined) {
     try {
       await request("/tasks/delete", { method: "POST", body: JSON.stringify({ id: probeId }) });
-    } catch { /* 尽力清理；原始错误优先 */ }
+    } catch {}
   }
   console.error(`✗ 端到端测试失败：${error?.message ?? error}`);
   console.error("提示：①确认 dsh 已重启并加载当前版本；②确认 --token 为启动日志里的最新 token；③看设置面板的 host 在线状态。");

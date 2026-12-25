@@ -15,8 +15,6 @@ const ctx={
 let bridge=new ScheduleBridge(ctx,state,'test');bridge.start();
 const recurring=await bridge.create({title:'周期任务',prompt:'归档后仍保留',workspaceId:'workspace',frequency:{kind:'every',seconds:86400},builtin:true});
 const once=await bridge.create({title:'一次性任务',prompt:'归档遵循宿主停止语义',sessionId:recurring.sessionId,frequency:{kind:'once',at:new Date(Date.now()+86400000).toISOString()}});
-// Same public archive sequence as WorkspaceRegistry + official Schedule: durable
-// archived membership, then workspace/session-stop deletes original-session rows.
 archived.push(recurring.sessionId);
 for(let i=rows.length-1;i>=0;i--)if(rows[i].target?.sessionId===recurring.sessionId)rows.splice(i,1);
 for(const fn of listeners.get('schedule/changed')||[])fn();
@@ -47,7 +45,6 @@ await bridge.restoreDefaults();
 assert.equal((await bridge.list()).length,1,'default reset restores explicitly missing builtin');
 await bridge.restoreDefaults();
 assert.equal((await bridge.list()).length,1,'repeated default reset is idempotent');
-// Restoring an unset baseline also clears a later per-task model override.
 ctx.sessionController.selectModel=async()=>{};
 const resetTask=(await bridge.list())[0];
 await bridge.update({id:resetTask.id,model:{provider:'test',model:'temporary'}});
@@ -61,8 +58,6 @@ await bridge.update({id:factoryTask.id,prompt:'用户改写'});
 await bridge.restoreDefaults();
 assert.equal((await bridge.list())[0].prompt,'新版发布','ordinary edits preserve published factory prompt');
 bridge.stop();
-// 0.10.11：历史遗留的同标题成对基线不得让「恢复默认」重复建任务
-//（2026-11-06 生产实测：defaults 里成对旧/新基线，一次恢复默认多出 4 个重复任务）。
 const protectionPath=join(state,'task-protection.json');
 const protection=JSON.parse(readFileSync(protectionPath,'utf8'));
 const firstBaseline=protection.defaults[0];
@@ -78,7 +73,6 @@ await dupBridge.restoreDefaults();
 assert.equal(rows.filter(x=>x.title===firstBaseline.task.title).length,1,'重复恢复默认仍只保留一个任务');
 dupBridge.stop();
 console.log('PASS archive migration, one-off stop, builtin identity, pause/restart/resume, default reset and explicit delete, duplicate baseline dedup');
-
 
 const nativeRows = [];
 const archivedRuns = [];

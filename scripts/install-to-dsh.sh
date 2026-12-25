@@ -1,17 +1,8 @@
 #!/usr/bin/env bash
-# dsh-scheduled-send 一键开发期安装（link 方式 + 安装后验证）。
-#
-# 用法：bash scripts/install-to-dsh.sh [DSH_HOME] [HARNESS_DIR]
-#   DSH_HOME    缺省 $HOME/.dsh
-#   HARNESS_DIR 缺省自动解析（env DSH_HARNESS_ROOT → 向上找兄弟 deepseek-harness）
-#
-# 流程：构建(产物门禁) → 冒烟测试 → 移除旧安装 → link 安装 → 安装后验证。
-# 任何一步失败即退出；**不会自动重启 dsh**——最后打印需要你确认的重启命令。
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 PLUGIN_DIR="$(cd "$HERE/.." && pwd)"
-# shellcheck source=./paths.sh
 source "$HERE/paths.sh"
 DSH_HOME_ARG="${1:-$HOME/.dsh}"
 HARNESS_DIR="${2:-${DSH_HARNESS_ROOT:-${DSH_HARNESS_DIR:-$(dsh_resolve_harness "$PLUGIN_DIR")}}}"

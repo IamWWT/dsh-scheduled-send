@@ -1,4 +1,3 @@
-/** Active built-in knowledge tasks. Absolute roots are provided by the deploying host. */
 export const KNOWLEDGE_PRESET_TITLES = [
   "日报-每日日记收集", "周报-周复盘", "月报-月度总结", "年报-年度总结",
 ] as const;

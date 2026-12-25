@@ -1,11 +1,3 @@
-/**
- * dsh-scheduled-send — Host 适配层冒烟测试（纯 Node，无外部依赖）。
- *
- * 0.8.0 起不再测试自建定时器：核心是 ScheduleBridge 对官方 ctx.schedule 的
- * 包装（创建会话/任务、列表、更新、立即执行、删除、截止时间元数据）。
- *
- * 运行：node test/smoke-test.mjs
- */
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -18,7 +10,6 @@ assert.equal(typeof Bridge, "function", "lib/index.js 应导出 ScheduleBridge")
 
 const stateDir = mkdtempSync(join(tmpdir(), "dss-bridge-"));
 
-/** 官方 Schedule 的最小 mock；记录调用，行为与真实服务一致到本测试所需程度。 */
 function createSchedule() {
   const entries = [];
   let seq = 0;
@@ -110,15 +101,10 @@ const ctx = {
 };
 const sessionEventHandlers = [];
 
-/**
- * 工作区注册表 mock（0.10.7 起 bridge 用它把任务会话退出/挂回成员席位）。
- * `list()` 只报 ws-1；`get()` 返回带 attachSession/detachSession 的工作区实体。
- */
 const workspaceCalls = [];
 const attached = new Set();
 const workspaceRegistry = {
   archivedSessionIds: [],
-  /** 0.4.0：实体不再带 path，主目录从默认环境取。 */
   environments: { mainDirectory: () => "/tmp/ws-1" },
   list() {
     return [{ id: "ws-1", defaultEnvironmentId: "env-1", sessionIds: [...attached] }];
@@ -138,7 +124,6 @@ ctx.workspaceRegistry = workspaceRegistry;
 const bridge = new Bridge(ctx, stateDir, "test");
 bridge.start();
 
-// 1) 工作区新建任务 → 自动建会话 + 命名 + 写官方任务
 const task = await bridge.create({
   title: "每日审查",
   prompt: "检查今天的构建结果",
@@ -154,7 +139,6 @@ assert.equal(task.status, "active");
 assert.equal(task.frequency.kind, "every");
 assert.equal(task.frequency.seconds, 3600);
 assert.ok(task.endsAt > Date.now(), "应保存截止时间");
-// 0.10.7：新建的任务会话必须立刻退出工作区成员席位，否则会被 web「新会话」当成可复用空白会话抢走
 assert.deepEqual(
   workspaceCalls.filter(c => c.op === "detach").map(c => c.sessionId).slice(0, 1),
   [createdSessions[0].sessionId],
@@ -162,12 +146,10 @@ assert.deepEqual(
 );
 assert.equal(attached.has(createdSessions[0].sessionId), false, "退席后不应仍算工作区成员");
 
-// 2) 列表
 let list = await bridge.list();
 assert.equal(list.length, 1);
 assert.equal(list[0].id, task.id);
 
-// 3) 沿用现有会话
 const existing = await bridge.create({
   title: "用现有会话",
   prompt: "hello",
@@ -177,7 +159,6 @@ const existing = await bridge.create({
 assert.equal(existing.sessionId, "sess-existing");
 assert.equal(existing.sessionTitle, "已有会话");
 
-// 4) 更新名称/提示词/频率
 const updated = await bridge.update({
   id: task.id,
   title: "每日审查 v2",
@@ -188,15 +169,12 @@ assert.equal(updated.title, "每日审查 v2");
 assert.equal(updated.prompt, "新的提示词");
 assert.equal(updated.frequency.seconds, 7200);
 
-// 5) 立即执行走官方队列
 await bridge.runNow(task.id);
 assert.equal(prompts.length, 1);
 assert.equal(prompts[0].mode, "queue");
 assert.equal(prompts[0].sessionId, task.sessionId);
 assert.equal(prompts[0].content[0].text, "新的提示词");
 
-// 5b) 执行观察回归：真实事件形状（user/message 的 content/source 直接在 data 下，
-//     2026-10-26 生产会话日志实证；曾因按 data.message 解析而全链路静默）
 const executionUpdates = [];
 bridge.onExecution = (u) => executionUpdates.push(u);
 const fire = (event) => { for (const h of sessionEventHandlers) h({ id: task.sessionId }, event); };
@@ -219,7 +197,6 @@ assert.ok(executionUpdates[0].taskIds.includes(task.id));
 list = await bridge.list();
 assert.equal(list.find(t => t.id === task.id)?.lastExecution?.status, "success", "lastExecution 应写回 meta");
 
-// 5b2) 0.10.7：任务会话出现真实轮次（turn/start）后要挂回工作区——那一刻已不空白，不会被复用
 await new Promise(r => setTimeout(r, 50));
 assert.equal(attached.has(task.sessionId), true, "有真实轮次的任务会话应挂回工作区");
 assert.ok(
@@ -227,7 +204,6 @@ assert.ok(
   "投递后的任务会话应走 attachSession",
 );
 
-// 5c) preset + 模型：新会话带 agentPreset 创建；selectModel 应用到绑定会话
 const withModel = await bridge.create({
   title: "带模型任务",
   prompt: "x",
@@ -242,7 +218,6 @@ assert.equal(modelCalls[0].sessionId, createdSessions[1].sessionId);
 assert.equal(modelCalls[0].provider, "deepseek-account");
 assert.equal(withModel.agentPreset, "engineering");
 assert.equal(withModel.model?.model, "deepseek-reasoner");
-// 编辑换模型 → 再次 selectModel；model:null → 只清记录，不回调宿主
 await bridge.update({ id: withModel.id, model: { provider: "p2", model: "m2" } });
 assert.equal(modelCalls.length, 2);
 assert.equal(modelCalls[1].provider, "p2");
@@ -251,17 +226,14 @@ assert.equal(modelCalls.length, 2, "null 不应触发 selectModel");
 assert.equal(cleared.model, undefined);
 await bridge.delete(withModel.id);
 
-// 6) 删除
 await bridge.delete(task.id);
 list = await bridge.list();
 assert.equal(list.some(t => t.id === task.id), false);
 
-// 7) 错误输入
 await assert.rejects(() => bridge.create({ title: "", prompt: "x", workspaceId: "ws-1", frequency: { kind: "every", seconds: 60 } }), /名称/);
 await assert.rejects(() => bridge.create({ title: "x", prompt: "", workspaceId: "ws-1", frequency: { kind: "every", seconds: 60 } }), /提示词/);
 await assert.rejects(() => bridge.create({ title: "x", prompt: "y", frequency: { kind: "every", seconds: 60 } }), /工作区/);
 
-// 8) 截止时间过期 → 删除官方任务
 const expiring = await bridge.create({
   title: "即将到期",
   prompt: "x",
@@ -273,8 +245,6 @@ await new Promise(r => setTimeout(r, 120));
 list = await bridge.list();
 assert.equal(list.some(t => t.id === expiring.id), false, "到期任务应被删除");
 
-// 9) 0.10.7 启动迁移：旧版本留下的「空白任务会话」重启后也要退出工作区；
-//    已投递过的会话不动（它有真实轮次，不会被「新会话」复用）
 const legacy = await bridge.create({
   title: "历史空白任务",
   prompt: "x",
@@ -287,7 +257,6 @@ const legacyDelivered = await bridge.create({
   workspaceId: "ws-1",
   frequency: { kind: "cron", expression: "0 18 30 * *", timeZone: "Asia/Shanghai" },
 });
-// 0.4.0：new 目标按 workspaceId 建会话（宿主目录归工作区的 environment），不再传 cwd。
 const nativeTask = await bridge.create({
   title: "原生新会话任务",
   prompt: "z",
@@ -299,7 +268,6 @@ const nativeEntry = schedule.entries.find(e => e.id === nativeTask.id);
 assert.deepEqual(nativeEntry.target, { kind: "new", create: { workspaceId: "ws-1" } },
   "原生新会话目标必须带 workspaceId，不能退回 cwd");
 assert.equal(nativeTask.workspaceId, "ws-1", "原生任务的工作区由默认环境主目录反查");
-// 模拟宿主 bootstrap 把两者按 cwd 重新挂回工作区（重启后必然发生）
 attached.add(legacy.sessionId);
 attached.add(legacyDelivered.sessionId);
 const deliveredEntry = schedule.entries.find(e => e.target?.sessionId === legacyDelivered.sessionId);

@@ -1,15 +1,3 @@
-/**
- * dsh-scheduled-send — 重启后契约/数据验收器（纯 Node，无第三方依赖）。
- *
- * 用法：node scripts/verify-v2-restart.mjs --token <启动 token> [--base http://127.0.0.1:3082] [--expect 0.10.11]
- *
- * 校验（对应 2026-11-06 事故 0805/重复基线）：
- *   1. /health 的 version 等于期望版本（证明重启已加载新包，而不是旧模块图）；
- *   2. scheduleService=true；
- *   3. /tasks 无重复标题（恢复默认重复建任务的回归）；
- *   4. /defaults 无重复标题（成对基线残留的回归）；
- *   5. 内置采集任务（日报/周报/月报/年报）存在且 active。
- */
 const args = (() => {
   const out = {};
   const argv = process.argv.slice(2);

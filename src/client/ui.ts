@@ -1,9 +1,3 @@
-/**
- * dsh-scheduled-send — Client UI（h 函数式，不依赖 JSX runtime）。
- *
- * 0.8.0：调度引擎改用宿主官方 `ctx.schedule`；本文件只负责 WorkBuddy 式表单、
- * 任务列表与输入区快捷入口。页面/表单/列表全部使用 DSH 主题 token。
- */
 import type { Frequency, RunHistoryEntry, SessionMode, TaskView } from "../shared/types.ts";
 import { isOneShotFrequency } from "../shared/types.ts";
 import { API_TIMEOUT_MS, REFRESH_MS, RUN_HISTORY_LIMIT } from "../shared/constants.ts";
@@ -22,7 +16,6 @@ export interface WorkspaceRow {
   path: string;
 }
 
-/** 「选择现有会话」下拉行；agentPreset 来自会话投影，仅展示（首轮后锁定）。 */
 export interface SessionRow {
   sessionId: string;
   title: string;
@@ -45,15 +38,10 @@ export interface ModelOption {
 export interface PageInjected {
   openSession?: (id: string) => void;
   sessionMeta?: Record<string, SessionMetaRow>;
-  /** 注册时快照（兜底）；优先用 getWorkspaces 实时读取。 */
   workspaces?: WorkspaceRow[];
-  /** 每次渲染读取工作区服务快照（服务可能晚于插件注册才就绪）。 */
   getWorkspaces?: () => WorkspaceRow[];
-  /** 每次渲染读取会话快照（「发送到现有会话」选择器）。 */
   getSessions?: () => SessionRow[];
-  /** 拉取 agent preset 清单（remote.agentPresets.list；带超时）。 */
   fetchPresets?: () => Promise<PresetRow[]>;
-  /** 拉取模型目录（remote.session.modelCatalog；带超时）。 */
   fetchModels?: () => Promise<ModelOption[]>;
 }
 
@@ -195,12 +183,6 @@ function executionTone(status: string | undefined): string {
   return "dss-warn";
 }
 
-/**
- * 运行历史一行的状态（0.10.9）。
- *
- * 区分用户的四个关心点：投递成功（还没跑完）/ 执行成功 / 执行失败 / 中断。
- * `blocked`、`max-tokens` 这类归到「未正常完成」，仍标黄而不是静默成成功。
- */
 function runStateOf(e: RunHistoryEntry): { label: string; tone: string } {
   const status = e.execution?.status;
   if (status === undefined) return { label: "投递成功", tone: "dss-muted" };
@@ -421,12 +403,9 @@ export function makeUI(React: unknown, _ctx: Ctx) {
     const [notify, setNotify] = useState(p.task?.notify !== false);
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState<string | null>(null);
-    // 目标模式：新建专属任务会话 / 发送到现有会话；编辑时固定为现有绑定不可改。
-    // 弹窗每次打开都重新挂载（TaskPage 条件渲染），初始态取自 p.task 即可。
     const [targetMode, setTargetMode] = useState<"new" | "existing">(p.task !== null ? "existing" : "new");
     const [sessionId, setSessionId] = useState<string>(p.task?.sessionId ?? "");
     const [presetId, setPresetId] = useState<string>(p.task?.agentPreset ?? "");
-    // 会话模式：per-run = 每次执行新建会话（周期任务才可选；单次任务恒为固定）。
     const [sessionMode, setSessionMode] = useState<SessionMode | undefined>(p.task?.sessionMode);
     const [archiveNextDay, setArchiveNextDay] = useState(p.task?.archiveNextDay !== false);
     const [modelKey, setModelKey] = useState<string>(
@@ -507,7 +486,6 @@ export function makeUI(React: unknown, _ctx: Ctx) {
         providerName: modelOpt.providerName,
         modelName: modelOpt.modelName,
       };
-      // 单次任务只执行一次，轮转无意义：一律按固定会话提交（表单也已禁用开关并说明原因）。
       const mode: SessionMode = frequency.kind === "once" || frequency.kind === "after" ? "fixed" : sessionMode ?? (targetMode === "new" ? "per-run" : "fixed");
       setBusy(true);
       try {
@@ -784,7 +762,6 @@ export function makeUI(React: unknown, _ctx: Ctx) {
       void api('/tasks/'+(t.status==='paused'?'resume':'pause'),{method:'POST',body:JSON.stringify({id:t.id})})
         .then(p.onRefresh).catch(e=>window.alert('操作失败：'+String((e as Error).message)));
     };
-    // 运行历史面板（0.10.9）：按需拉取，不跟着 5 秒轮询刷新，避免列表接口被历史撑大。
     const [runsOpen, setRunsOpen] = useState(false);
     const [runs, setRuns] = useState<{ entries: RunHistoryEntry[]; dropped: number; limit: number; total: number } | null>(null);
     const [runsLoading, setRunsLoading] = useState(false);
@@ -873,7 +850,6 @@ export function makeUI(React: unknown, _ctx: Ctx) {
               last.error !== undefined ? ` · ${last.error}` : "",
               last.summary !== undefined ? h("div", { style: { marginTop: 2 } }, last.summary) : null)
           : null,
-        // 运行历史入口（0.10.9）：per-run 轮转会清空官方投递历史，这里是等价记录。
         h("div", { className: "dss-runs" },
           h("div", { className: "dss-inline", style: { gap: 6 } },
             h("button", { type: "button", className: "dss-btn-ghost", onClick: toggleRuns },
@@ -1185,7 +1161,7 @@ export function makeUI(React: unknown, _ctx: Ctx) {
     const [tick, setTick] = useState(0);
 
     const refresh = (): void => {
-      void fetchTasks().then(r => setTasks(r.tasks), () => { /* dock 静默 */ });
+      void fetchTasks().then(r => setTasks(r.tasks), () => {});
     };
     useEffect(() => {
       if (sessionId === "") return;
@@ -1194,9 +1170,6 @@ export function makeUI(React: unknown, _ctx: Ctx) {
       return () => window.clearInterval(timer);
     }, [sessionId]);
 
-    // 只展示**一次性**任务：周期任务（daily/weekly/cron/every）是长期背景调度，
-    // 常驻在输入框上方会让会话越开越乱（2026-10-26 用户要求）；周期任务统一在
-    // 左侧「定时任务」页查看与编辑。
     const mine = tasks
       .filter(t => t.sessionId === sessionId && t.status === "active" && isOneShotFrequency(t.frequency))
       .sort((a, b) => a.scheduledAt.localeCompare(b.scheduledAt))
